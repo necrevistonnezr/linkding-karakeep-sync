@@ -528,6 +528,36 @@ def test_dry_run_touches_neither_side(linkding, karakeep, state):
     assert karakeep.uploads == []
 
 
+def test_dry_run_reports_what_it_would_do_not_zeros(linkding, karakeep, state):
+    """A dry run whose counters all read zero is worse than useless - the
+    numbers are the whole point of running it."""
+    linkding.add_bookmark(1, "https://example.com/new-here")
+    karakeep.add_bookmark("https://example.com/new-there")
+    linkding.add_bookmark(2, "https://example.com/paired", title="Original")
+    seed(linkding, karakeep, state)
+    linkding.bookmarks_by_id[2]["title"] = "Changed in linkding"
+
+    stats = mirror(linkding, karakeep, state, dry_run=True)
+
+    assert stats.created_in_karakeep == 0  # already seeded across
+    assert stats.updated_in_karakeep == 1
+    assert karakeep.only_bookmark  # nothing actually written
+    assert linkding.bookmarks_by_id[2]["title"] == "Changed in linkding"
+
+
+def test_dry_run_counts_creations_on_both_sides(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/only-in-linkding")
+    karakeep.add_bookmark("https://example.com/only-in-karakeep")
+
+    stats = mirror(linkding, karakeep, state, dry_run=True)
+
+    assert stats.created_in_karakeep == 1
+    assert stats.created_in_linkding == 1
+    assert karakeep.store  # the pre-existing one only
+    assert len(karakeep.store) == 1
+    assert len(linkding.bookmarks_by_id) == 1
+
+
 def test_dry_run_is_not_blocked_by_max_new(linkding, karakeep, state):
     for i in range(1, 20):
         linkding.add_bookmark(i, f"https://example.com/{i}")

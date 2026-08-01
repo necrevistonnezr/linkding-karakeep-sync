@@ -382,6 +382,10 @@ class Mirror:
 
         if self.opt.dry_run:
             self._log_plan(ld_id, kk_id, ld_patch, kk_patch, ld_tags, kk_tags, target_tags)
+            if kk_patch or not mapping.same_tags(target_tags, kk_tags):
+                self.stats.updated_in_karakeep += 1
+            if ld_patch or not mapping.same_tags(target_tags, ld_tags):
+                self.stats.updated_in_linkding += 1
             return
 
         if kk_patch:
@@ -477,6 +481,7 @@ class Mirror:
             log.info(
                 "[ld#%s] would create in Karakeep: %s", ld_bm["id"], ld_bm["url"]
             )
+            self.stats.created_in_karakeep += 1
             return
         # The importer already knows how to seed the archive and attach tags.
         self._importer._sync_bookmark(ld_bm, archived=archived)
@@ -510,6 +515,7 @@ class Mirror:
 
         if self.opt.dry_run:
             log.info("[kk %s] would create in linkding: %s", kk_bm["id"], url)
+            self.stats.created_in_linkding += 1
             return
 
         existing = self.ld.check_url(url)
