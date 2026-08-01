@@ -1,90 +1,91 @@
 # linkding ↔ Karakeep Sync
 
-Synchronisiert [linkding](https://github.com/sissbruecker/linkding) und
-[Karakeep](https://github.com/karakeep-app/karakeep): Lesezeichen, Tags und
-**alle** gespeicherten SingleFile-HTML-Archive – aktive wie archivierte.
+Syncs [linkding](https://github.com/sissbruecker/linkding) and
+[Karakeep](https://github.com/karakeep-app/karakeep): bookmarks, tags and
+**every** stored SingleFile HTML archive — active and archived alike.
 
-Zwei Betriebsarten:
+Two modes:
 
-| Befehl | Richtung | Wofür |
+| Command | Direction | Purpose |
 |---|---|---|
-| `ldkk sync` | linkding → Karakeep | **Erstbefüllung.** linkding ist die Quelle der Wahrheit, in Karakeep wird nichts gelöscht. |
-| `ldkk mirror` | linkding ↔ Karakeep | **Laufender Abgleich**, wenn einmal alles drüben ist. Beidseitig. |
+| `ldkk sync` | linkding → Karakeep | **Initial import.** linkding is the source of truth; nothing is deleted in Karakeep. |
+| `ldkk mirror` | linkding ↔ Karakeep | **Ongoing sync**, once everything is across. Both directions. |
 
-Die Reihenfolge ist wichtig: erst `sync`, bis alles in Karakeep ist, danach nur
-noch `mirror`. Der Mirror weigert sich, versehentlich massenhaft Lesezeichen
-anzulegen (siehe `--max-new`).
+The order matters: run `sync` until everything is in Karakeep, then use only
+`mirror`. The mirror refuses to create bookmarks in bulk by accident (see
+`--max-new`).
 
 ---
 
-## Was übertragen wird
+## What gets synced
 
 | linkding | Karakeep | `sync` | `mirror` |
 |---|---|---|---|
-| `url` | `content.url` | → | Zuordnung, nicht geändert |
-| `title` (sonst `website_title`) | `title` | → | ↔ |
+| `url` | `content.url` | → | matching key, never changed |
+| `title` (else `website_title`) | `title` | → | ↔ |
 | `notes` | `note` | → | ↔ |
 | `description` | `content.description` | → | → (best effort) |
 | `date_added` | `createdAt` | → | – |
-| `tag_names` | Tags | → nur additiv | ↔ inkl. Entfernen |
+| `tag_names` | tags | → additive only | ↔ including removals |
 | `is_archived` | `archived` | → | ↔ |
-| Assets (`text/html`) | `precrawledArchive` + `userUploaded` | → alle Versionen | ↔ |
-| Assets (`application/pdf`) | `userUploaded` | → | → |
+| assets (`text/html`) | `precrawledArchive` + `userUploaded` | → all versions | ↔ |
+| assets (`application/pdf`) | `userUploaded` | → | → |
 
-Nicht übertragen (kein Gegenstück in der Karakeep-API): `unread`, `shared`,
+Not synced (no counterpart in the Karakeep API): `unread`, `shared`,
 `web_archive_snapshot_url`.
 
-Jedes gespiegelte Feld ist bewusst **1:1** zugeordnet. linkdings `description`
-und `notes` werden *nicht* zusammengefasst – zusammengefaltet ließe sich das
-beim Zurückschreiben nicht mehr trennen. `description` ist in beiden Systemen
-die Zusammenfassung der Website, `notes`/`note` der handgeschriebene Text.
+Every mirrored field maps **1:1** by design. linkding's `description` and
+`notes` are deliberately *not* merged into one Karakeep field — a merge cannot
+be undone when writing back. In both systems `description` is the site's own
+summary and `notes`/`note` is the hand-written text.
 
-### SingleFile-Archive
+### SingleFile archives
 
-linkding speichert pro Lesezeichen beliebig viele HTML-Archive – die aus der
-[SingleFile-Browser-Extension](https://linkding.link/archiving/#using-the-singlefile-browser-extension)
-(`asset_type: upload`) und die, die linkding selbst per SingleFile-CLI anlegt
-(`asset_type: snapshot`). Beide werden übernommen.
+linkding stores any number of HTML archives per bookmark: those from the
+[SingleFile browser extension](https://linkding.link/archiving/#using-the-singlefile-browser-extension)
+(`asset_type: upload`) and those linkding captures itself with the SingleFile
+CLI (`asset_type: snapshot`). Both are synced.
 
-* Das **neueste** HTML-Archiv wird als `precrawledArchive` angehängt. Das ist
-  das Archiv, das Karakeep in der Leseansicht rendert – und es sorgt dafür, dass
-  Karakeeps Crawler die Live-URL **gar nicht erst abruft**: Titel, Beschreibung
-  und Lesetext kommen direkt aus dem SingleFile-Snapshot. Tote Links
-  funktionieren dadurch weiterhin.
-* **Ältere** Versionen werden als `userUploaded` angehängt. Nur dieser Typ zeigt
-  in Karakeeps Anhangsliste den Dateinamen an, deshalb sind die Versionen dort
-  am vorangestellten Datum unterscheidbar: `2024-03-15_artikel_ld1234.html`.
-* Taucht bei einem späteren Lauf eine **neuere** Version auf, wird sie zum
-  gerenderten Archiv befördert. Die bisherige wird vorher als normaler Anhang
-  gesichert, weil Karakeeps Replace-Operation das alte Asset löscht.
+* The **newest** HTML archive is attached as `precrawledArchive`. That is the
+  one Karakeep renders in its reader view, and it also stops Karakeep's crawler
+  from fetching the live URL at all: title, description and readable content
+  come straight out of the SingleFile capture. Dead links keep working as a
+  result.
+* **Older** versions are attached as `userUploaded`. That is the only asset type
+  whose filename Karakeep displays in the attachment list, so the versions stay
+  distinguishable by the leading date: `2024-03-15_article_ld1234.html`.
+* When a **newer** version turns up on a later run it is promoted to the
+  rendered archive. The previous one is preserved as a plain attachment first,
+  because Karakeep's replace operation deletes the old asset.
 
-Der Suffix `_ld<id>` im Dateinamen ist der Abgleichsschlüssel: daran erkennt ein
-erneuter Lauf, was schon drüben ist – auch ohne lokale State-Datenbank.
+The `_ld<id>` suffix in the filename is the reconciliation key: it is how a
+re-run knows what is already across, even with no local state database. Archives
+going the other way carry a `kk_<id>__` prefix for the same reason, which is also
+what stops them from being sent back where they came from.
 
 ### Tags
 
-Bei `sync` werden Tags **nur hinzugefügt**, nie entfernt. Das schützt Tags, die
-in Karakeep entstanden sind (z. B. KI-generierte). Ein in linkding entfernter Tag
-bleibt in Karakeep also bestehen.
+`sync` only ever **adds** tags, never removes them. That protects tags created
+inside Karakeep (AI-generated ones in particular). A tag removed in linkding
+therefore stays in Karakeep.
 
-Bei `mirror` wird die Tag-Menge beidseitig abgeglichen: was auf einer Seite
-hinzukommt, kommt auf der anderen dazu; was auf einer Seite entfernt wird,
-verschwindet auch drüben. **Ausgenommen sind KI-Tags**: Karakeep vermerkt pro
-Tag, ob ein Mensch oder die KI ihn vergeben hat (`attachedBy`). KI-Tags gehen nie
-nach linkding und werden nie entfernt.
+`mirror` reconciles the tag set in both directions: what is added on one side is
+added on the other, what is removed on one side disappears on the other.
+**AI tags are exempt**: Karakeep records per tag whether a human or its AI
+attached it (`attachedBy`). AI tags are never written to linkding and never
+removed.
 
 ---
 
-## Voraussetzungen
+## Requirements
 
 * Python ≥ 3.10
-* Ein linkding-API-Token: *Settings → Integrations → REST API*
-* Ein Karakeep-API-Token: *Settings → API Keys*, mit Lese-/Schreibrechten für
-  Bookmarks, Tags und Assets
-* Auf der Karakeep-Instanz genug Spielraum bei `MAX_ASSET_SIZE_MB`
-  (Standard: 50). SingleFile-Archive sind oft mehrere MB groß; alles darüber
-  lehnt Karakeep mit HTTP 413 ab. Unter Cloudron lässt sich die Variable in den
-  App-Einstellungen setzen.
+* A linkding API token: *Settings → Integrations → REST API*
+* A Karakeep API token: *Settings → API Keys*, with read/write scope for
+  bookmarks, tags and assets
+* Enough headroom in `MAX_ASSET_SIZE_MB` on the Karakeep instance (default: 50).
+  SingleFile archives are often several MB; anything above the limit is rejected
+  with HTTP 413. Under Cloudron the variable is set in the app settings.
 
 ## Installation
 
@@ -96,19 +97,19 @@ git clone https://github.com/necrevistonnezr/linkding-karakeep-sync.git
 cd linkding-karakeep-sync && python3 -m venv .venv && .venv/bin/pip install -e .
 ```
 
-Alternativ mit `uv`:
+Or with `uv`:
 
 ```bash
 uv venv && uv pip install -e .
 ```
 
-## Konfiguration
+## Configuration
 
 ```bash
 cp .env.example .env
 ```
 
-Dann `.env` ausfüllen (die Datei ist git-ignoriert):
+Then fill in `.env` (the file is git-ignored):
 
 ```
 LINKDING_URL=https://linkding.example.com
@@ -117,276 +118,274 @@ KARAKEEP_URL=https://karakeep.example.com
 KARAKEEP_TOKEN=...
 ```
 
-Alle Werte lassen sich auch als echte Umgebungsvariablen setzen; die haben
-Vorrang vor der `.env`.
+Every value can also be set as a real environment variable, which takes
+precedence over `.env`.
 
 ---
 
-## Nutzung
+## The one-way import: `ldkk sync`
 
-Verbindung und Tokens prüfen:
+Check connectivity and tokens:
 
 ```bash
 .venv/bin/python -m ldkk check
 ```
 
-Trockenlauf – zeigt, was passieren würde, schreibt nichts:
+Dry run — shows what would happen, writes nothing:
 
 ```bash
 .venv/bin/python -m ldkk sync --dry-run --limit 20
 ```
 
-Erster echter Testlauf mit wenigen Lesezeichen:
+First real run on a handful of bookmarks:
 
 ```bash
 .venv/bin/python -m ldkk sync --limit 5
 ```
 
-Vollständiger Sync:
+Full import:
 
 ```bash
 .venv/bin/python -m ldkk sync
 ```
 
-Stand der lokalen State-Datenbank ansehen (inklusive übersprungener Archive):
+Inspect the local state database, including skipped archives:
 
 ```bash
 .venv/bin/python -m ldkk status
 ```
 
-### Nützliche Optionen
+### Options
 
-| Option | Wirkung |
+| Option | Effect |
 |---|---|
-| `--dry-run` | Nichts schreiben, nur berichten |
-| `--limit N` | Nach N Lesezeichen aufhören |
-| `--only active\|archived\|both` | Nur einen Bereich syncen (Standard: `both`) |
-| `--archive-mode all\|latest\|none` | Alle Archivversionen (Standard), nur die neueste, oder gar keine |
-| `--modified-since 2026-01-01T00:00:00Z` | Nur seitdem geänderte Lesezeichen |
-| `--max-asset-mb 40` | Größere Archive überspringen statt am 413 zu scheitern |
-| `--fail-fast` | Beim ersten Fehler abbrechen statt weiterzumachen |
-| `--log-level DEBUG` | Ausführliche Ausgabe |
+| `--dry-run` | Write nothing, just report |
+| `--limit N` | Stop after N bookmarks |
+| `--only active\|archived\|both` | Restrict to one section (default: `both`) |
+| `--archive-mode all\|latest\|none` | Every archive version (default), only the newest, or none |
+| `--modified-since 2026-01-01T00:00:00Z` | Only bookmarks modified since then |
+| `--max-asset-mb 40` | Skip larger archives instead of failing on a 413 |
+| `--fail-fast` | Abort on the first failure instead of carrying on |
+| `--log-level DEBUG` | Verbose output |
 
-### Wiederholbarkeit
+### Repeatability
 
-Der Sync ist idempotent und unterbrechbar. Ein zweiter Lauf legt nichts doppelt
-an und lädt nichts erneut hoch. Nach Strg-C einfach denselben Befehl nochmal
-starten.
+The sync is idempotent and interruptible. A second run creates nothing twice and
+re-uploads nothing. After Ctrl-C, just run the same command again.
 
-`state.sqlite3` ist nur ein Cache, keine Quelle der Wahrheit – gelöscht wird der
-Sync nur langsamer, nicht falsch: Lesezeichen werden über Karakeeps `check-url`
-wiedergefunden, Archive über den `_ld<id>`-Marker im Dateinamen.
+`state.sqlite3` is a cache, not the source of truth — deleting it makes the sync
+slower, not wrong: bookmarks are found again through Karakeep's `check-url`, and
+archives through the `_ld<id>` marker in the filename.
 
-Für einen laufenden Abgleich reicht danach ein inkrementeller Lauf, z. B.
-täglich per cron:
+For ongoing use an incremental run is enough, e.g. daily via cron:
 
 ```bash
-cd /pfad/zu/linkding-karakeep-sync && .venv/bin/python -m ldkk sync --modified-since "$(date -u -v-2d +%Y-%m-%dT%H:%M:%SZ)"
+cd /path/to/linkding-karakeep-sync && .venv/bin/python -m ldkk sync --modified-since "$(date -u -v-2d +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-Ohne `--modified-since` ist ein voller Lauf ebenfalls unproblematisch, dauert
-aber länger, weil jedes Lesezeichen einmal gegen Karakeep geprüft wird.
+A full run without `--modified-since` is fine too, just slower, because every
+bookmark is checked against Karakeep once.
 
 ---
 
-## Der Two-way-Sync: `ldkk mirror`
+## The two-way sync: `ldkk mirror`
 
-Erst prüfen, was passieren würde – der Trockenlauf schreibt nichts:
+Check what would happen first — the dry run writes nothing:
 
 ```bash
 .venv/bin/python -m ldkk mirror --dry-run
 ```
 
-Dann echt:
+Then for real:
 
 ```bash
 .venv/bin/python -m ldkk mirror
 ```
 
-### Wie entschieden wird, was wohin fließt
+### How it decides what goes where
 
-Zeitstempel taugen dafür nicht: Karakeeps Crawler fasst Datensätze von selbst
-an, und linkding aktualisiert `date_modified` schon beim Hochladen eines Assets.
-Stattdessen merkt sich der Mirror pro Lesezeichen die Werte, auf die sich beide
-Seiten zuletzt geeinigt haben, und vergleicht dagegen (Dreiwege-Abgleich):
+Timestamps are no good for this: Karakeep's crawler rewrites records on its own,
+and linkding updates `date_modified` as soon as an asset is uploaded. Instead the
+mirror remembers, per bookmark, the values both sides last agreed on and compares
+against those (a three-way merge):
 
-| Seit dem letzten Lauf geändert | Ergebnis |
+| Changed since the last run | Result |
 |---|---|
-| nur in linkding | wird nach Karakeep geschrieben |
-| nur in Karakeep | wird nach linkding geschrieben |
-| beide, auf denselben Wert | nichts zu tun |
-| **beide, unterschiedlich** | **Konflikt: beide Seiten bleiben unangetastet, wird am Ende gemeldet** |
+| linkding only | written to Karakeep |
+| Karakeep only | written to linkding |
+| both, to the same value | nothing to do |
+| **both, differently** | **conflict: both sides left untouched, reported at the end** |
 
-Beim allerersten Abgleich eines Paares gibt es noch keine gemeinsame Basis. Dann
-gilt: ist ein Textfeld auf einer Seite leer, gewinnt die gefüllte Seite (etwas zu
-übernehmen kann nichts zerstören). Sind beide gefüllt und verschieden, ist es ein
-Konflikt. Für `archived` gilt das nicht – `false` heißt „nicht archiviert", nicht
-„unbekannt".
+The very first time a pair is merged there is no common ancestor yet. Then: if a
+text field is empty on one side, the filled side wins (taking a value over a
+blank cannot destroy anything). If both are filled and differ, it is a conflict.
+This does not apply to `archived` — `false` means "not archived", not "unknown".
 
-Ein gemeldeter Konflikt bleibt bestehen, bis du ihn auf einer Seite auflöst; bis
-dahin wird er bei jedem Lauf erneut gemeldet.
+A reported conflict stays until you resolve it on one side; until then it is
+reported again on every run.
 
-### Was der Mirror nie tut
+### What the mirror never does
 
-* **Löschen.** Verschwindet ein Lesezeichen auf einer Seite, bleibt es auf der
-  anderen und wird nur aufgelistet.
-* **Bei Konflikten raten.** Siehe oben.
-* **Massenhaft anlegen.** Würde ein Lauf mehr als `--max-new` (Standard: 50)
-  Lesezeichen neu erzeugen, bricht er ab. Das ist der Schutz davor, `mirror`
-  versehentlich vor Abschluss der Erstbefüllung zu starten. Ist die Zahl korrekt,
-  einfach `--max-new <zahl>` mitgeben.
+* **Delete.** If a bookmark disappears on one side it stays on the other and is
+  merely listed.
+* **Guess on conflicts.** See above.
+* **Create in bulk.** If a run would create more than `--max-new` bookmarks
+  (default: 50) it aborts. That is the guard against starting `mirror` before the
+  initial import has finished. If the number is correct, pass `--max-new <n>`.
 
-### Doppelte URLs
+### Duplicate URLs
 
-linkding hält `/pfad` und `/pfad/` auseinander und erlaubt sogar exakt doppelte
-Lesezeichen – Karakeep fasst beides zu einem zusammen. Mehrere linkding-Einträge
-können also auf dasselbe Karakeep-Lesezeichen zeigen. Gespiegelt wird dann nur
-der Eintrag mit der niedrigsten linkding-ID; die anderen erscheinen unter
-„skipped". Sonst würden sie sich bei jedem Lauf gegenseitig überschreiben.
+linkding keeps `/path` and `/path/` apart and even allows exact duplicates —
+Karakeep folds both into one. Several linkding entries can therefore point at the
+same Karakeep bookmark. Only the entry with the lowest linkding id is mirrored;
+the others show up under "skipped". Otherwise they would overwrite each other on
+every run.
 
-### Optionen
+### Options
 
-| Option | Wirkung |
+| Option | Effect |
 |---|---|
-| `--dry-run` | Nichts schreiben, nur berichten |
-| `--max-new N` | Abbrechen, wenn mehr als N Lesezeichen neu entstünden (Standard: 50) |
-| `--no-archives` | Nur Lesezeichen, Metadaten und Tags, keine Archive |
-| `--max-asset-mb` | Größere Archive überspringen |
-| `--fail-fast` | Beim ersten Fehler abbrechen |
+| `--dry-run` | Write nothing, just report |
+| `--max-new N` | Abort if more than N bookmarks would be created (default: 50) |
+| `--no-archives` | Bookmarks, metadata and tags only, no archives |
+| `--max-asset-mb` | Skip larger archives |
+| `--fail-fast` | Abort on the first failure |
 
 ---
 
-## Was der erste Lauf auf der Karakeep-Seite auslöst
+## What the first run triggers on the Karakeep side
 
-Für jedes neue Lesezeichen legt Karakeep einen Crawl-Job an – allerdings mit
-`crawlPriority: low` und, weil das Archiv gleich beim Anlegen mitgeliefert wird,
-**ohne** Netzwerkzugriff auf die Originalseite. Karakeep parst stattdessen den
-SingleFile-Snapshot. Je nach Anzahl der Lesezeichen kann die Job-Queue trotzdem
-eine Weile beschäftigt sein; das läuft im Hintergrund weiter, auch wenn das
-Skript längst fertig ist.
+For every new bookmark Karakeep queues a crawl job — but with
+`crawlPriority: low` and, because the archive is handed over at creation time,
+**without** any network access to the original page. Karakeep parses the
+SingleFile capture instead. Depending on the number of bookmarks the job queue
+can still be busy for a while; that continues in the background long after the
+script has finished.
 
-## Grenzen und Fehlerfälle
+## Limits and failure modes
 
-* **HTTP 413** – Archiv größer als `MAX_ASSET_SIZE_MB` auf der Karakeep-Seite.
-  Entweder dort erhöhen oder mit `--max-asset-mb` sauber überspringen; die
-  übersprungenen Archive stehen danach in `ldkk status`.
-  Achtung: die Größe, die linkding im API meldet (`file_size`), ist die
-  **komprimierte** Größe auf der Platte. Ein Snapshot mit gemeldeten 1,8 MB kann
-  entpackt 3,1 MB haben – und genau das schickt der Sync an Karakeep. Deshalb
-  greift `--max-asset-mb` erst nach dem Download, auf der echten Größe.
-* **Fehlgeschlagene Lesezeichen** stoppen den Lauf nicht. Am Ende erscheint eine
-  Zusammenfassung, der Exit-Code ist dann `1`.
-* **Umbenennungen in Karakeep**: Wird der Dateiname eines Archivs in Karakeep
-  geändert, geht der `_ld<id>`-Marker verloren und der nächste Lauf lädt die
-  Version erneut hoch.
-* **Gelöschte linkding-Lesezeichen** werden in Karakeep nicht gelöscht.
+* **HTTP 413** — archive larger than `MAX_ASSET_SIZE_MB` on the Karakeep side.
+  Either raise it there or skip cleanly with `--max-asset-mb`; skipped archives
+  are then listed by `ldkk status`.
+  Note that the size linkding reports in its API (`file_size`) is the
+  **compressed** on-disk size. A snapshot reported as 1.8 MB can be 3.1 MB
+  uncompressed — and that is what the sync sends to Karakeep. `--max-asset-mb`
+  therefore applies after the download, to the real size.
+* **Failed bookmarks** do not stop a run. A summary is printed at the end and the
+  exit code is `1`.
+* **Renaming in Karakeep**: if an archive's filename is changed in Karakeep the
+  `_ld<id>` marker is lost and the next run uploads that version again.
+* **Deleted linkding bookmarks** are not deleted in Karakeep.
 
-## Entwicklung
+## Development
 
 ```bash
 .venv/bin/pip install -e ".[dev]" && .venv/bin/python -m pytest -q
 ```
 
-Die Tests laufen gegen In-Memory-Doubles beider APIs (`tests/conftest.py`), die
-auch die Eigenheiten nachbilden, auf die sich der Sync verlässt – etwa dass
-Karakeep beim Ersetzen eines Assets das alte löscht und dass `source: "import"`
-ein bestehendes Lesezeichen unangetastet zurückgibt, statt es zu entarchivieren.
+The tests run against in-memory doubles of both APIs (`tests/conftest.py`) that
+also reproduce the quirks the sync depends on — that Karakeep deletes the old
+asset when replacing one, that `source: "import"` returns an existing bookmark
+untouched instead of unarchiving it, and that linkding's `PATCH tag_names`
+replaces the whole set.
 
-### Aufbau
+### Layout
 
 ```
 ldkk/
   __main__.py   CLI
-  config.py     .env + Umgebungsvariablen
-  linkding.py   linkding-REST-Client (nur lesend)
-  karakeep.py   Karakeep-v1-Client
-  state.py      SQLite-State (Cache, wiederherstellbar)
-  sync.py       Sync-Logik
-  util.py       Retries, Logging, Dateinamen-Schema
+  config.py     .env + environment variables
+  linkding.py   linkding REST client
+  karakeep.py   Karakeep v1 client
+  mapping.py    field mapping, shared by both modes
+  merge.py      three-way merge
+  state.py      SQLite state (a cache, rebuildable)
+  sync.py       one-way import
+  mirror.py     two-way sync
+  util.py       retries, logging, filename scheme
 ```
 
 ---
 
 ## Changelog
 
-Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
-Versionierung nach [SemVer](https://semver.org/lang/de/).
+Format per [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning
+per [SemVer](https://semver.org/).
 
 ### [1.1.0] – 2026-08-01
 
-Zwei-Wege-Abgleich als `ldkk mirror`.
+Two-way sync as `ldkk mirror`.
 
-#### Hinzugefügt
+#### Added
 
-* `ldkk mirror`: bidirektionaler Abgleich von Lesezeichen, Metadaten, Tags und
-  SingleFile-Archiven. `ldkk sync` bleibt unverändert die Erstbefüllung.
-* Dreiwege-Abgleich gegen die zuletzt übereinstimmenden Werte statt gegen
-  Zeitstempel – die sind unbrauchbar, weil beide Systeme Datensätze auch ohne
-  Zutun des Nutzers anfassen.
-* Konflikte werden gemeldet und lassen beide Seiten unangetastet; Löschungen
-  werden gemeldet und nie gespiegelt.
-* Tags gleichen sich beidseitig ab, inklusive Entfernen. Von Karakeeps KI
-  vergebene Tags (`attachedBy: ai`) bleiben davon ausgenommen.
-* In Karakeep angelegte Lesezeichen und dort gespeicherte SingleFile-Archive
-  (`precrawledArchive`) wandern nach linkding. Screenshots, Banner und die
-  HTML-Extraktion des Crawlers bleiben außen vor.
-* `--max-new` bricht ab, bevor versehentlich massenhaft Lesezeichen entstehen.
+* `ldkk mirror`: bidirectional sync of bookmarks, metadata, tags and SingleFile
+  archives. `ldkk sync` remains the one-way initial import.
+* Three-way merge against the last agreed-on values rather than timestamps —
+  those are useless here because both systems touch records without the user
+  doing anything.
+* Conflicts are reported and leave both sides untouched; deletions are reported
+  and never mirrored.
+* Tags reconcile in both directions, including removals. Tags attached by
+  Karakeep's AI (`attachedBy: ai`) are exempt.
+* Bookmarks created in Karakeep, and SingleFile archives stored there
+  (`precrawledArchive`), travel to linkding. Screenshots, banner images and the
+  crawler's own HTML extraction stay out of it.
+* `--max-new` aborts before a run can create bookmarks in bulk unintentionally.
 
-#### Geändert
+#### Changed
 
-* **Feldzuordnung.** `description` und `notes` werden nicht mehr in Karakeeps
-  `note` zusammengefasst. Ab jetzt gilt `notes ↔ note` und
-  `description → content.description`. Zusammengefaltet ließe sich das beim
-  Zurückschreiben nicht mehr trennen.
-  Der erste `mirror`-Lauf erkennt die alte, zusammengefaltete Form und räumt sie
-  auf: die Notiz wird auf `notes` zurückgesetzt und der Text – falls Karakeep
-  noch keine eigene Beschreibung hat – in `content.description` übernommen, damit
-  er auf keiner Seite verschwindet.
+* **Field mapping.** `description` and `notes` are no longer folded together into
+  Karakeep's `note`. It is now `notes ↔ note` and
+  `description → content.description`. A fold cannot be undone when writing back.
+  The first `mirror` run recognises the old folded form and repairs it: the note
+  is reset to `notes`, and the text moves into `content.description` where
+  Karakeep has none of its own, so it does not disappear from either side.
 
-#### Behoben
+#### Fixed
 
-* Mehrere linkding-Lesezeichen, die auf dasselbe Karakeep-Lesezeichen zeigen
-  (`/pfad` vs. `/pfad/`, echte Dubletten), überschrieben sich in `sync` bei jedem
-  Lauf gegenseitig Titel und Notiz. Jetzt gewinnt der Eintrag mit der
-  niedrigsten linkding-ID, die übrigen werden gemeldet.
+* Several linkding bookmarks pointing at the same Karakeep one (`/path` vs
+  `/path/`, or outright duplicates) were overwriting each other's title and note
+  on every `sync` run. The lowest linkding id now wins and the rest are reported.
+* `mirror --dry-run` reported zero for every creation and update, including the
+  number the `--max-new` guard exists to protect.
 
 ### [1.0.1] – 2026-08-01
 
-Korrekturen aus dem ersten Lauf gegen die echten Instanzen.
+Fixes from the first run against the live instances.
 
-#### Behoben
+#### Fixed
 
-* Dateiendung wird jetzt aus dem Content-Type abgeleitet statt aus dem
-  Anzeigenamen. linkding nennt seine eigenen Captures „HTML snapshot from
-  01.08.2026“ – die Jahreszahl am Ende wurde vorher als Dateiendung gelesen, und
-  die Archive landeten als `….2026` in Karakeep.
-* Ein Archiv oberhalb des Größenlimits wurde zweimal von linkding geladen (beim
-  Vorbereiten des Lesezeichens und noch einmal im Asset-Durchlauf) und doppelt
-  als übersprungen gezählt.
-* `--state`, `--env-file` und `--log-level` funktionieren jetzt auf beiden Seiten
-  des Unterbefehls. Vorher wurden sie stillschweigend verworfen, wenn sie hinter
-  `sync` standen.
+* The file extension is now derived from the content type rather than the display
+  name. linkding calls its own captures "HTML snapshot from 01.08.2026" — the
+  trailing year was previously read as the extension, and archives landed in
+  Karakeep as `….2026`.
+* An archive above the size limit was downloaded from linkding twice (once while
+  preparing the bookmark and again in the asset pass) and counted as skipped
+  twice.
+* `--state`, `--env-file` and `--log-level` now work on either side of the
+  subcommand. They were silently discarded when given after `sync`.
 
 ### [1.0.0] – 2026-08-01
 
-Erste Version.
+First version.
 
-#### Hinzugefügt
+#### Added
 
-* Einweg-Sync linkding → Karakeep für Lesezeichen, Tags und SingleFile-Archive.
-* Aktive und archivierte Lesezeichen werden erfasst und landen im jeweils
-  passenden Bereich in Karakeep.
-* Alle gespeicherten HTML-Archivversionen pro Lesezeichen werden übertragen; die
-  neueste wird als `precrawledArchive` gerendert, ältere als benannte Anhänge
-  erhalten.
-* Archive werden beim Anlegen des Lesezeichens mitgegeben, sodass Karakeeps
-  Crawler die Originalseite nicht abrufen muss.
-* Idempotente, unterbrechbare Läufe: Abgleich über Karakeeps `check-url` und
-  über den `_ld<id>`-Marker im Dateinamen, gestützt durch eine SQLite-State-DB.
-* Beförderung neuerer Archivversionen bei Folgeläufen, mit Sicherung der
-  bisherigen Version vor Karakeeps löschendem Replace.
-* CLI mit `check`, `sync` und `status`; `--dry-run`, `--limit`, `--only`,
+* One-way sync linkding → Karakeep for bookmarks, tags and SingleFile archives.
+* Active and archived bookmarks are both captured and land in the matching
+  section in Karakeep.
+* Every stored HTML archive version per bookmark is transferred; the newest is
+  rendered as the `precrawledArchive`, older ones are preserved as named
+  attachments.
+* Archives are handed over when the bookmark is created, so Karakeep's crawler
+  never has to fetch the original page.
+* Idempotent, interruptible runs: reconciliation through Karakeep's `check-url`
+  and through the `_ld<id>` marker in the filename, backed by a SQLite state
+  database.
+* Promotion of newer archive versions on subsequent runs, preserving the previous
+  version before Karakeep's destructive replace.
+* CLI with `check`, `sync` and `status`; `--dry-run`, `--limit`, `--only`,
   `--archive-mode`, `--modified-since`, `--max-asset-mb`, `--fail-fast`.
-* Retries mit exponentiellem Backoff für 429/5xx und Netzwerkfehler.
-* Archive oberhalb des Größenlimits werden übersprungen und protokolliert statt
-  den Lauf abzubrechen.
+* Retries with exponential backoff for 429/5xx and network errors.
+* Archives above the size limit are skipped and logged instead of aborting the
+  run.
