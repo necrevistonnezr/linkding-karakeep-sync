@@ -1,0 +1,26 @@
+[project]
+name = "linkding-karakeep-sync"
+version = "1.0.0"
+description = "One-way sync of bookmarks, tags and SingleFile HTML archives from linkding to Karakeep"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31",
+]
+
+[project.scripts]
+ldkk = "ldkk.__main__:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ldkk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
