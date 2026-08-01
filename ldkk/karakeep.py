@@ -149,6 +149,13 @@ class KarakeepClient:
             json={"tags": [{"tagName": name, "attachedBy": "human"} for name in tag_names]},
         ).json()
 
+    def detach_tags(self, bookmark_id: str, tag_names: list[str]) -> dict:
+        return self._request(
+            "DELETE",
+            f"/bookmarks/{bookmark_id}/tags",
+            json={"tags": [{"tagName": name} for name in tag_names]},
+        ).json()
+
     def download_asset(self, asset_id: str, dest_path: str) -> int:
         def call() -> int:
             try:

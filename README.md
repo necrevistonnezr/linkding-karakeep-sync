@@ -1,30 +1,43 @@
-# linkding → Karakeep Sync
+# linkding ↔ Karakeep Sync
 
-Einweg-Sync von [linkding](https://github.com/sissbruecker/linkding) nach
+Synchronisiert [linkding](https://github.com/sissbruecker/linkding) und
 [Karakeep](https://github.com/karakeep-app/karakeep): Lesezeichen, Tags und
 **alle** gespeicherten SingleFile-HTML-Archive – aktive wie archivierte.
 
-linkding ist die Quelle der Wahrheit. Es wird nichts nach linkding
-zurückgeschrieben und in Karakeep nichts gelöscht.
+Zwei Betriebsarten:
+
+| Befehl | Richtung | Wofür |
+|---|---|---|
+| `ldkk sync` | linkding → Karakeep | **Erstbefüllung.** linkding ist die Quelle der Wahrheit, in Karakeep wird nichts gelöscht. |
+| `ldkk mirror` | linkding ↔ Karakeep | **Laufender Abgleich**, wenn einmal alles drüben ist. Beidseitig. |
+
+Die Reihenfolge ist wichtig: erst `sync`, bis alles in Karakeep ist, danach nur
+noch `mirror`. Der Mirror weigert sich, versehentlich massenhaft Lesezeichen
+anzulegen (siehe `--max-new`).
 
 ---
 
 ## Was übertragen wird
 
-| linkding | Karakeep | Anmerkung |
-|---|---|---|
-| `url` | `url` | Dedup über `check-url` + Karakeeps eigene Dedup-Logik |
-| `title` (sonst `website_title`) | `title` | Nutzertitel, wird vom Crawler nicht überschrieben |
-| `description` + `notes` | `note` | Zusammengeführt; einziges Freitextfeld, das Karakeeps Crawler nie anfasst |
-| `description` | `description` | Zusätzlich best effort – der Crawler kann es aus dem Archiv neu ableiten |
-| `date_added` | `createdAt` | Ursprüngliches Speicherdatum bleibt erhalten |
-| `tag_names` | Tags | Nur additiv, siehe unten |
-| `is_archived` | `archived` | `/bookmarks` → aktiv, `/bookmarks/archived` → archiviert |
-| Assets (`text/html`) | `precrawledArchive` + `userUploaded` | Alle Versionen, siehe unten |
-| Assets (`application/pdf`) | `userUploaded` | Als Anhang |
+| linkding | Karakeep | `sync` | `mirror` |
+|---|---|---|---|
+| `url` | `content.url` | → | Zuordnung, nicht geändert |
+| `title` (sonst `website_title`) | `title` | → | ↔ |
+| `notes` | `note` | → | ↔ |
+| `description` | `content.description` | → | → (best effort) |
+| `date_added` | `createdAt` | → | – |
+| `tag_names` | Tags | → nur additiv | ↔ inkl. Entfernen |
+| `is_archived` | `archived` | → | ↔ |
+| Assets (`text/html`) | `precrawledArchive` + `userUploaded` | → alle Versionen | ↔ |
+| Assets (`application/pdf`) | `userUploaded` | → | → |
 
 Nicht übertragen (kein Gegenstück in der Karakeep-API): `unread`, `shared`,
 `web_archive_snapshot_url`.
+
+Jedes gespiegelte Feld ist bewusst **1:1** zugeordnet. linkdings `description`
+und `notes` werden *nicht* zusammengefasst – zusammengefaltet ließe sich das
+beim Zurückschreiben nicht mehr trennen. `description` ist in beiden Systemen
+die Zusammenfassung der Website, `notes`/`note` der handgeschriebene Text.
 
 ### SingleFile-Archive
 
@@ -50,9 +63,15 @@ erneuter Lauf, was schon drüben ist – auch ohne lokale State-Datenbank.
 
 ### Tags
 
-Tags werden **nur hinzugefügt**, nie entfernt. Das schützt Tags, die in Karakeep
-entstanden sind (z. B. KI-generierte). Ein in linkding entfernter Tag bleibt in
-Karakeep also bestehen.
+Bei `sync` werden Tags **nur hinzugefügt**, nie entfernt. Das schützt Tags, die
+in Karakeep entstanden sind (z. B. KI-generierte). Ein in linkding entfernter Tag
+bleibt in Karakeep also bestehen.
+
+Bei `mirror` wird die Tag-Menge beidseitig abgeglichen: was auf einer Seite
+hinzukommt, kommt auf der anderen dazu; was auf einer Seite entfernt wird,
+verschwindet auch drüben. **Ausgenommen sind KI-Tags**: Karakeep vermerkt pro
+Tag, ob ein Mensch oder die KI ihn vergeben hat (`attachedBy`). KI-Tags gehen nie
+nach linkding und werden nie entfernt.
 
 ---
 
@@ -170,6 +189,73 @@ aber länger, weil jedes Lesezeichen einmal gegen Karakeep geprüft wird.
 
 ---
 
+## Der Two-way-Sync: `ldkk mirror`
+
+Erst prüfen, was passieren würde – der Trockenlauf schreibt nichts:
+
+```bash
+.venv/bin/python -m ldkk mirror --dry-run
+```
+
+Dann echt:
+
+```bash
+.venv/bin/python -m ldkk mirror
+```
+
+### Wie entschieden wird, was wohin fließt
+
+Zeitstempel taugen dafür nicht: Karakeeps Crawler fasst Datensätze von selbst
+an, und linkding aktualisiert `date_modified` schon beim Hochladen eines Assets.
+Stattdessen merkt sich der Mirror pro Lesezeichen die Werte, auf die sich beide
+Seiten zuletzt geeinigt haben, und vergleicht dagegen (Dreiwege-Abgleich):
+
+| Seit dem letzten Lauf geändert | Ergebnis |
+|---|---|
+| nur in linkding | wird nach Karakeep geschrieben |
+| nur in Karakeep | wird nach linkding geschrieben |
+| beide, auf denselben Wert | nichts zu tun |
+| **beide, unterschiedlich** | **Konflikt: beide Seiten bleiben unangetastet, wird am Ende gemeldet** |
+
+Beim allerersten Abgleich eines Paares gibt es noch keine gemeinsame Basis. Dann
+gilt: ist ein Textfeld auf einer Seite leer, gewinnt die gefüllte Seite (etwas zu
+übernehmen kann nichts zerstören). Sind beide gefüllt und verschieden, ist es ein
+Konflikt. Für `archived` gilt das nicht – `false` heißt „nicht archiviert", nicht
+„unbekannt".
+
+Ein gemeldeter Konflikt bleibt bestehen, bis du ihn auf einer Seite auflöst; bis
+dahin wird er bei jedem Lauf erneut gemeldet.
+
+### Was der Mirror nie tut
+
+* **Löschen.** Verschwindet ein Lesezeichen auf einer Seite, bleibt es auf der
+  anderen und wird nur aufgelistet.
+* **Bei Konflikten raten.** Siehe oben.
+* **Massenhaft anlegen.** Würde ein Lauf mehr als `--max-new` (Standard: 50)
+  Lesezeichen neu erzeugen, bricht er ab. Das ist der Schutz davor, `mirror`
+  versehentlich vor Abschluss der Erstbefüllung zu starten. Ist die Zahl korrekt,
+  einfach `--max-new <zahl>` mitgeben.
+
+### Doppelte URLs
+
+linkding hält `/pfad` und `/pfad/` auseinander und erlaubt sogar exakt doppelte
+Lesezeichen – Karakeep fasst beides zu einem zusammen. Mehrere linkding-Einträge
+können also auf dasselbe Karakeep-Lesezeichen zeigen. Gespiegelt wird dann nur
+der Eintrag mit der niedrigsten linkding-ID; die anderen erscheinen unter
+„skipped". Sonst würden sie sich bei jedem Lauf gegenseitig überschreiben.
+
+### Optionen
+
+| Option | Wirkung |
+|---|---|
+| `--dry-run` | Nichts schreiben, nur berichten |
+| `--max-new N` | Abbrechen, wenn mehr als N Lesezeichen neu entstünden (Standard: 50) |
+| `--no-archives` | Nur Lesezeichen, Metadaten und Tags, keine Archive |
+| `--max-asset-mb` | Größere Archive überspringen |
+| `--fail-fast` | Beim ersten Fehler abbrechen |
+
+---
+
 ## Was der erste Lauf auf der Karakeep-Seite auslöst
 
 Für jedes neue Lesezeichen legt Karakeep einen Crawl-Job an – allerdings mit
@@ -225,6 +311,44 @@ ldkk/
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 Versionierung nach [SemVer](https://semver.org/lang/de/).
+
+### [1.1.0] – 2026-08-01
+
+Zwei-Wege-Abgleich als `ldkk mirror`.
+
+#### Hinzugefügt
+
+* `ldkk mirror`: bidirektionaler Abgleich von Lesezeichen, Metadaten, Tags und
+  SingleFile-Archiven. `ldkk sync` bleibt unverändert die Erstbefüllung.
+* Dreiwege-Abgleich gegen die zuletzt übereinstimmenden Werte statt gegen
+  Zeitstempel – die sind unbrauchbar, weil beide Systeme Datensätze auch ohne
+  Zutun des Nutzers anfassen.
+* Konflikte werden gemeldet und lassen beide Seiten unangetastet; Löschungen
+  werden gemeldet und nie gespiegelt.
+* Tags gleichen sich beidseitig ab, inklusive Entfernen. Von Karakeeps KI
+  vergebene Tags (`attachedBy: ai`) bleiben davon ausgenommen.
+* In Karakeep angelegte Lesezeichen und dort gespeicherte SingleFile-Archive
+  (`precrawledArchive`) wandern nach linkding. Screenshots, Banner und die
+  HTML-Extraktion des Crawlers bleiben außen vor.
+* `--max-new` bricht ab, bevor versehentlich massenhaft Lesezeichen entstehen.
+
+#### Geändert
+
+* **Feldzuordnung.** `description` und `notes` werden nicht mehr in Karakeeps
+  `note` zusammengefasst. Ab jetzt gilt `notes ↔ note` und
+  `description → content.description`. Zusammengefaltet ließe sich das beim
+  Zurückschreiben nicht mehr trennen.
+  Der erste `mirror`-Lauf erkennt die alte, zusammengefaltete Form und räumt sie
+  auf: die Notiz wird auf `notes` zurückgesetzt und der Text – falls Karakeep
+  noch keine eigene Beschreibung hat – in `content.description` übernommen, damit
+  er auf keiner Seite verschwindet.
+
+#### Behoben
+
+* Mehrere linkding-Lesezeichen, die auf dasselbe Karakeep-Lesezeichen zeigen
+  (`/pfad` vs. `/pfad/`, echte Dubletten), überschrieben sich in `sync` bei jedem
+  Lauf gegenseitig Titel und Notiz. Jetzt gewinnt der Eintrag mit der
+  niedrigsten linkding-ID, die übrigen werden gemeldet.
 
 ### [1.0.1] – 2026-08-01
 

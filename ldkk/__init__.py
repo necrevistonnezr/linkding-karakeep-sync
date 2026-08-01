@@ -1,3 +1,3 @@
-"""Sync bookmarks, tags and SingleFile HTML archives from linkding to Karakeep."""
+"""Sync bookmarks, tags and SingleFile HTML archives between linkding and Karakeep."""
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"

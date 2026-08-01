@@ -86,13 +86,72 @@ class FakeLinkding:
             fh.write(self.blobs[asset_id])
         return os.path.getsize(dest_path)
 
+    # -- write surface (only the mirror uses these) ------------------------
+
+    @staticmethod
+    def _normalise(url: str) -> str:
+        return url.split("#")[0].rstrip("/").casefold()
+
+    def get_bookmark(self, bookmark_id: int) -> dict | None:
+        bookmark = self.bookmarks_by_id.get(bookmark_id)
+        return dict(bookmark) if bookmark else None
+
+    def check_url(self, url: str) -> dict | None:
+        target = self._normalise(url)
+        for bookmark in self.bookmarks_by_id.values():
+            if self._normalise(bookmark["url"]) == target:
+                return dict(bookmark)
+        return None
+
+    def create_bookmark(self, body: dict) -> dict:
+        ld_id = max(self.bookmarks_by_id, default=1000) + 1
+        return self.add_bookmark(
+            ld_id,
+            body["url"],
+            archived=bool(body.get("is_archived")),
+            title=body.get("title", ""),
+            notes=body.get("notes", ""),
+            description=body.get("description", ""),
+            tag_names=list(body.get("tag_names") or []),
+        )
+
+    def update_bookmark(self, bookmark_id: int, body: dict) -> dict:
+        bookmark = self.bookmarks_by_id[bookmark_id]
+        if "title" in body:
+            bookmark["title"] = body["title"]
+        if "notes" in body:
+            bookmark["notes"] = body["notes"]
+        if "description" in body:
+            bookmark["description"] = body["description"]
+        if "tag_names" in body:
+            # linkding replaces the whole set on PATCH.
+            bookmark["tag_names"] = list(body["tag_names"])
+        return dict(bookmark)
+
+    def set_archived(self, bookmark_id: int, archived: bool) -> None:
+        self.bookmarks_by_id[bookmark_id]["is_archived"] = archived
+
+    def upload_asset(self, bookmark_id: int, path: str, filename: str, content_type: str) -> dict:
+        asset_id = max(self.blobs, default=9000) + 1
+        with open(path, "rb") as fh:
+            body = fh.read()
+        # linkding keeps the uploaded filename verbatim as the display name.
+        return self.add_asset(
+            bookmark_id,
+            asset_id,
+            date_created="2026-01-01T00:00:00Z",
+            display_name=filename,
+            content_type=content_type,
+            body=body,
+        )
+
 
 class FakeKarakeep:
     """Models the parts of Karakeep the syncer touches, including its quirks."""
 
     def __init__(self) -> None:
         self._ids = itertools.count(1)
-        self.bookmarks: dict[str, dict] = {}
+        self.store: dict[str, dict] = {}
         self.assets: dict[str, dict] = {}  # unattached uploads live here too
         self.uploads: list[str] = []
         self.deleted_assets: list[str] = []
@@ -107,14 +166,25 @@ class FakeKarakeep:
 
     # -- KarakeepClient surface -------------------------------------------
 
+    def bookmarks(self, *, archived: bool | None = None) -> Iterator[dict]:
+        for bookmark in list(self.store.values()):
+            if archived is not None and bool(bookmark["archived"]) != archived:
+                continue
+            yield _deepcopy(bookmark)
+
     def get_bookmark(self, bookmark_id: str) -> dict | None:
-        bookmark = self.bookmarks.get(bookmark_id)
+        bookmark = self.store.get(bookmark_id)
         return _deepcopy(bookmark) if bookmark else None
+
+    @staticmethod
+    def url_of(bookmark: dict) -> str:
+        """Karakeep keeps the URL on the content object, never at the top level."""
+        return (bookmark.get("content") or {}).get("url") or ""
 
     def check_url(self, url: str) -> str | None:
         target = self._normalise(url)
-        for bookmark in self.bookmarks.values():
-            if self._normalise(bookmark["url"]) == target:
+        for bookmark in self.store.values():
+            if self._normalise(self.url_of(bookmark)) == target:
                 return bookmark["id"]
         return None
 
@@ -147,36 +217,42 @@ class FakeKarakeep:
             # Karakeep exempts source="import" from the re-save path: the
             # existing bookmark comes back untouched.
             assert body.get("source") == "import", "non-import source would re-save"
-            return {**_deepcopy(self.bookmarks[existing_id]), "alreadyExists": True}
+            return {**_deepcopy(self.store[existing_id]), "alreadyExists": True}
 
         bookmark_id = self._new_id("bm")
         bookmark = {
             "id": bookmark_id,
-            "url": body["url"],
             "title": body.get("title"),
             "note": body.get("note"),
             "archived": bool(body.get("archived")),
             "createdAt": body.get("createdAt"),
+            "modifiedAt": body.get("createdAt"),
             "source": body.get("source"),
             "tags": [],
             "assets": [],
-            "description": None,
+            "content": {"type": "link", "url": body["url"], "title": None, "description": None},
         }
-        self.bookmarks[bookmark_id] = bookmark
+        self.store[bookmark_id] = bookmark
         precrawled = body.get("precrawledArchiveId")
         if precrawled:
             self._attach(bookmark_id, precrawled, ASSET_PRECRAWLED)
         return _deepcopy(bookmark)
 
     def update_bookmark(self, bookmark_id: str, body: dict) -> dict:
-        self.bookmarks[bookmark_id].update(body)
-        return _deepcopy(self.bookmarks[bookmark_id])
+        bookmark = self.store[bookmark_id]
+        for key, value in body.items():
+            # `description` belongs to the crawled content, not the bookmark.
+            if key == "description":
+                bookmark["content"]["description"] = value
+            else:
+                bookmark[key] = value
+        return _deepcopy(bookmark)
 
     def _attach(self, bookmark_id: str, asset_id: str, asset_type: str) -> None:
         asset = self.assets[asset_id]
         asset["bookmarkId"] = bookmark_id
         asset["assetType"] = asset_type
-        self.bookmarks[bookmark_id]["assets"].append(
+        self.store[bookmark_id]["assets"].append(
             {"id": asset_id, "assetType": asset_type, "fileName": asset["fileName"]}
         )
 
@@ -185,7 +261,7 @@ class FakeKarakeep:
         return {"assetId": asset_id}
 
     def replace_asset(self, bookmark_id: str, old_asset_id: str, new_asset_id: str) -> None:
-        bookmark = self.bookmarks[bookmark_id]
+        bookmark = self.store[bookmark_id]
         old_type = self.assets[old_asset_id]["assetType"]
 
         # Karakeep deletes the outgoing asset outright.
@@ -202,7 +278,7 @@ class FakeKarakeep:
             self._attach(bookmark_id, new_asset_id, old_type)
 
     def attach_tags(self, bookmark_id: str, tag_names: list[str]) -> dict:
-        bookmark = self.bookmarks[bookmark_id]
+        bookmark = self.store[bookmark_id]
         known = {t["name"].casefold() for t in bookmark["tags"]}
         for name in tag_names:
             if name.casefold() in known:
@@ -212,14 +288,68 @@ class FakeKarakeep:
             )
         return {"ok": True}
 
+    def detach_tags(self, bookmark_id: str, tag_names: list[str]) -> dict:
+        bookmark = self.store[bookmark_id]
+        drop = {n.casefold() for n in tag_names}
+        bookmark["tags"] = [
+            t for t in bookmark["tags"] if t["name"].casefold() not in drop
+        ]
+        return {"ok": True}
+
+    def download_asset(self, asset_id: str, dest_path: str) -> int:
+        with open(dest_path, "wb") as fh:
+            fh.write(self.assets[asset_id]["content"])
+        return os.path.getsize(dest_path)
+
+    def add_bookmark(self, url: str, **fields) -> dict:
+        """Fixture helper: a bookmark that originated inside Karakeep."""
+        bookmark_id = self._new_id("bm")
+        bookmark = {
+            "id": bookmark_id,
+            "title": fields.get("title"),
+            "note": fields.get("note"),
+            "archived": bool(fields.get("archived")),
+            "createdAt": fields.get("createdAt", "2026-01-01T00:00:00Z"),
+            "modifiedAt": fields.get("createdAt", "2026-01-01T00:00:00Z"),
+            "source": fields.get("source", "web"),
+            "tags": [
+                {"id": self._new_id("tag"), "name": n, "attachedBy": by}
+                for n, by in fields.get("tags", [])
+            ],
+            "assets": [],
+            "content": {
+                "type": fields.get("type", "link"),
+                "url": url,
+                "title": fields.get("crawled_title"),
+                "description": fields.get("description"),
+            },
+        }
+        self.store[bookmark_id] = bookmark
+        return bookmark
+
+    def add_archive(self, bookmark_id: str, filename: str, body: bytes = b"<html/>") -> str:
+        asset_id = self._new_id("asset")
+        self.assets[asset_id] = {
+            "id": asset_id,
+            "fileName": filename,
+            "contentType": "text/html",
+            "content": body,
+            "bookmarkId": bookmark_id,
+            "assetType": ASSET_PRECRAWLED,
+        }
+        self.store[bookmark_id]["assets"].append(
+            {"id": asset_id, "assetType": ASSET_PRECRAWLED, "fileName": filename}
+        )
+        return asset_id
+
     # -- assertions helpers -----------------------------------------------
 
     def only_bookmark(self) -> dict:
-        assert len(self.bookmarks) == 1, self.bookmarks
-        return next(iter(self.bookmarks.values()))
+        assert len(self.store) == 1, self.store
+        return next(iter(self.store.values()))
 
     def assets_of(self, bookmark_id: str) -> list[dict]:
-        return self.bookmarks[bookmark_id]["assets"]
+        return self.store[bookmark_id]["assets"]
 
     def precrawled_of(self, bookmark_id: str) -> dict | None:
         return next(

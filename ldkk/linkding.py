@@ -1,4 +1,7 @@
-"""Read-only client for the linkding REST API.
+"""Client for the linkding REST API.
+
+The one-way import only ever reads; the write methods exist for the two-way
+mirror.
 
 Reference: https://linkding.link/api/
 """
@@ -106,6 +109,46 @@ class LinkdingClient:
 
     def tags(self) -> Iterator[dict]:
         yield from self._paginate("/api/tags/")
+
+    def get_bookmark(self, bookmark_id: int) -> dict | None:
+        try:
+            return self._request("GET", f"/api/bookmarks/{bookmark_id}/").json()
+        except SyncError as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+
+    def check_url(self, url: str) -> dict | None:
+        """Return the existing bookmark for `url`, or None.
+
+        `/check/` also reports scraped metadata and auto-tag suggestions; only
+        the bookmark itself is of interest here.
+        """
+        payload = self._request("GET", "/api/bookmarks/check/", params={"url": url}).json()
+        return payload.get("bookmark")
+
+    def create_bookmark(self, body: dict) -> dict:
+        return self._request("POST", "/api/bookmarks/", json=body).json()
+
+    def update_bookmark(self, bookmark_id: int, body: dict) -> dict:
+        """PATCH a bookmark. Note that `tag_names` replaces the whole tag set."""
+        return self._request("PATCH", f"/api/bookmarks/{bookmark_id}/", json=body).json()
+
+    def set_archived(self, bookmark_id: int, archived: bool) -> None:
+        action = "archive" if archived else "unarchive"
+        self._request("POST", f"/api/bookmarks/{bookmark_id}/{action}/")
+
+    def upload_asset(self, bookmark_id: int, path: str, filename: str, content_type: str) -> dict:
+        """Upload a file. linkding keeps `filename` verbatim as the display name
+        and gzips the content on disk by itself."""
+        with open(path, "rb") as fh:
+            files = {"file": (filename, fh, content_type)}
+            resp = self._request(
+                "POST", f"/api/bookmarks/{bookmark_id}/assets/upload/", files=files
+            )
+        payload = resp.json()
+        log.debug("uploaded %s to linkding bookmark %s", filename, bookmark_id)
+        return payload
 
     def download_asset(self, bookmark_id: int, asset_id: int, dest_path: str) -> int:
         """Stream an asset to disk. Returns the number of bytes written.

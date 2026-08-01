@@ -12,6 +12,7 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Iterable, NamedTuple
 
+from . import mapping
 from .karakeep import ASSET_PRECRAWLED, ASSET_USER_UPLOADED, KarakeepClient
 from .linkding import LinkdingClient
 from .state import State
@@ -19,6 +20,7 @@ from .util import (
     SyncError,
     build_asset_filename,
     human_size,
+    kk_asset_id_from_filename,
     ld_asset_id_from_filename,
     log,
     sha256_file,
@@ -51,6 +53,7 @@ class Stats:
     bookmarks_adopted: int = 0
     bookmarks_updated: int = 0
     bookmarks_unchanged: int = 0
+    duplicates: int = 0
     tags_attached: int = 0
     assets_uploaded: int = 0
     assets_skipped: int = 0
@@ -66,6 +69,7 @@ class Stats:
                 f"  bookmarks adopted   : {self.bookmarks_adopted}",
                 f"  bookmarks updated   : {self.bookmarks_updated}",
                 f"  bookmarks unchanged : {self.bookmarks_unchanged}",
+                f"  duplicate URLs      : {self.duplicates}",
                 f"  tags attached       : {self.tags_attached}",
                 f"  archives uploaded   : {self.assets_uploaded}"
                 f" ({human_size(self.bytes_uploaded)})",
@@ -112,6 +116,12 @@ class Syncer:
         # linkding assets this run already gave up on, so the seeding pass and
         # the asset pass do not both download the same oversized file.
         self._unusable: set[int] = set()
+        # Which linkding bookmark owns which Karakeep bookmark this run.
+        # linkding keeps `/path` and `/path/` apart and tolerates outright
+        # duplicates; Karakeep folds them into one. Without this, the last
+        # linkding bookmark of such a group would overwrite the others' title
+        # and notes on every single run.
+        self._claimed: dict[str, int] = {}
 
     # -- entry point ------------------------------------------------------
 
@@ -166,6 +176,9 @@ class Syncer:
             candidates = [newest_html] if newest_html else candidates[-1:]
 
         kk_bm = self._resolve_target(ld_id, url)
+        if kk_bm is not None and not self._claim(kk_bm["id"], ld_id):
+            return
+
         seeded: Upload | None = None
 
         if kk_bm is None:
@@ -173,6 +186,8 @@ class Syncer:
                 ld_bm, archived=archived, newest_html=newest_html
             )
             if kk_bm is None:  # dry run
+                return
+            if not self._claim(kk_bm["id"], ld_id):
                 return
         else:
             self._update_if_needed(kk_bm, ld_bm, archived=archived)
@@ -192,6 +207,20 @@ class Syncer:
             # anything an earlier interrupted run left behind.
             fresh = self.kk.get_bookmark(kk_id) or kk_bm
             self._sync_assets(ld_id, kk_id, fresh, candidates, newest_html)
+
+    def _claim(self, kk_id: str, ld_id: int) -> bool:
+        """Record who owns a Karakeep bookmark this run. False if taken."""
+        owner = self._claimed.setdefault(kk_id, ld_id)
+        if owner == ld_id:
+            return True
+        log.warning(
+            "  Karakeep %s already belongs to linkding #%s this run; "
+            "leaving it alone so the two do not overwrite each other",
+            kk_id,
+            owner,
+        )
+        self.stats.duplicates += 1
+        return False
 
     def _resolve_target(self, ld_id: int, url: str) -> dict | None:
         """Find the Karakeep bookmark for this linkding bookmark, if it exists."""
@@ -297,26 +326,8 @@ class Syncer:
         self.stats.bookmarks_updated += 1
         log.info("  updated %s", ", ".join(sorted(patch)))
 
-    @staticmethod
-    def _title(ld_bm: dict) -> str:
-        for key in ("title", "website_title"):
-            value = (ld_bm.get(key) or "").strip()
-            if value:
-                return value
-        return ""
-
-    @staticmethod
-    def _note(ld_bm: dict) -> str:
-        """Fold linkding's description and notes into Karakeep's user note.
-
-        Karakeep's `note` is the only free-text field its crawler never
-        rewrites, so it is where linkding's hand-written text survives.
-        """
-        parts = [
-            (ld_bm.get("description") or "").strip(),
-            (ld_bm.get("notes") or "").strip(),
-        ]
-        return "\n\n".join(p for p in parts if p)
+    _title = staticmethod(mapping.ld_title)
+    _note = staticmethod(mapping.ld_note)
 
     # -- tags -------------------------------------------------------------
 
@@ -352,6 +363,11 @@ class Syncer:
         for asset in self.ld.assets(ld_id):
             if asset.get("status") != "complete":
                 log.debug("  ignoring ld asset %s (status=%s)", asset.get("id"), asset.get("status"))
+                continue
+            if kk_asset_id_from_filename(asset.get("display_name")) is not None:
+                # This one was mirrored here from Karakeep; sending it back
+                # would duplicate it.
+                log.debug("  ignoring ld asset %s (came from Karakeep)", asset.get("id"))
                 continue
             if _content_type(asset) not in SUPPORTED_CONTENT_TYPES:
                 log.debug(

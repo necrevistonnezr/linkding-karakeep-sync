@@ -18,10 +18,16 @@ T = TypeVar("T")
 # "_", so we only ever build ASCII names and keep the mapping reversible.
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
-# Every file we upload carries the linkding asset id, which is what makes a
-# re-run able to tell "already synced" from "new version" without any local
-# state. Example: 2024-03-15_example-article_ld1234.html
+# Every file we upload carries the id it had on the other side, which is what
+# makes a re-run able to tell "already synced" from "new version" without any
+# local state - and what stops a mirrored archive from being sent back where it
+# came from.
+#   linkding -> Karakeep : 2024-03-15_example-article_ld1234.html
+#   Karakeep -> linkding : kk_9e800bd5-...-30364235b35c__example-article.html
 _LD_MARKER = re.compile(r"_ld(\d+)(?:\.[^.]*)?$")
+# Non-greedy up to the first "__": Karakeep asset ids never contain one, so the
+# id can be recovered even when the readable part does.
+_KK_MARKER = re.compile(r"^kk_(.+?)__")
 
 
 def setup_logging(level: str = "INFO") -> None:
@@ -127,12 +133,44 @@ def build_asset_filename(
     return f"{date}_{stem}_ld{ld_asset_id}{ext}"
 
 
+def build_mirrored_filename(
+    kk_asset_id: str, file_name: str | None, content_type: str | None
+) -> str:
+    """Name for an archive going the other way, Karakeep -> linkding.
+
+    linkding stores the uploaded filename verbatim as the asset's display name,
+    so the embedded Karakeep asset id survives the round trip.
+    """
+    ext = EXTENSION_BY_CONTENT_TYPE.get((content_type or "").split(";")[0].strip(), "")
+
+    stem = file_name or ""
+    if ext and stem.lower().endswith(ext):
+        stem = stem[: -len(ext)]
+    if not ext:
+        _, raw_ext = os.path.splitext(stem)
+        ext = _UNSAFE.sub("", raw_ext.lower()) or ".bin"
+        if raw_ext:
+            stem = stem[: -len(raw_ext)]
+
+    stem = _UNSAFE.sub("-", stem).strip("-._")[:60] or "archive"
+    marker = _UNSAFE.sub("-", kk_asset_id)
+    return f"kk_{marker}__{stem}{ext}"
+
+
 def ld_asset_id_from_filename(filename: str | None) -> int | None:
     """Recover the linkding asset id from a filename built above."""
     if not filename:
         return None
     match = _LD_MARKER.search(filename)
     return int(match.group(1)) if match else None
+
+
+def kk_asset_id_from_filename(filename: str | None) -> str | None:
+    """Recover the Karakeep asset id from a mirrored filename."""
+    if not filename:
+        return None
+    match = _KK_MARKER.match(filename)
+    return match.group(1) if match else None
 
 
 def parse_bool(value: Any, default: bool = False) -> bool:

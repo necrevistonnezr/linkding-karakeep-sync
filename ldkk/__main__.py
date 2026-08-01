@@ -9,6 +9,7 @@ from . import __version__
 from .config import DEFAULT_ENV_FILE, Config, load_config
 from .karakeep import KarakeepClient
 from .linkding import LinkdingClient
+from .mirror import Mirror, MirrorOptions
 from .state import State
 from .sync import ARCHIVE_MODES, Syncer, SyncOptions
 from .util import SyncError, log, setup_logging
@@ -96,6 +97,49 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-fast",
         action="store_true",
         help="abort on the first bookmark that fails instead of carrying on",
+    )
+
+    mirror = sub.add_parser(
+        "mirror",
+        parents=[common],
+        help="two-way sync; run this once the one-way import is complete",
+        description=(
+            "Keep both sides in step: new bookmarks, metadata, tags and SingleFile "
+            "archives travel in both directions. Fields edited on both sides since "
+            "the last run are reported as conflicts and left alone; deletions are "
+            "reported but never mirrored."
+        ),
+    )
+    mirror.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report what would happen without writing to either side",
+    )
+    mirror.add_argument(
+        "--max-new",
+        type=int,
+        default=50,
+        metavar="N",
+        help=(
+            "refuse to run if more than N bookmarks would be newly created on "
+            "either side (default: 50). Guards against mirroring before the "
+            "initial `sync` import is done."
+        ),
+    )
+    mirror.add_argument(
+        "--no-archives",
+        action="store_true",
+        help="mirror bookmarks, metadata and tags only, no SingleFile archives",
+    )
+    mirror.add_argument(
+        "--max-asset-mb",
+        type=float,
+        help="skip archives larger than this (default: LDKK_MAX_ASSET_MB or 50)",
+    )
+    mirror.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="abort on the first failure instead of carrying on",
     )
     return parser
 
@@ -191,6 +235,48 @@ def cmd_sync(cfg: Config, state_path: str, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mirror(cfg: Config, state_path: str, args: argparse.Namespace) -> int:
+    linkding, karakeep = make_clients(cfg)
+    options = MirrorOptions(
+        dry_run=args.dry_run,
+        max_asset_mb=args.max_asset_mb or cfg.max_asset_mb,
+        mirror_archives=not args.no_archives,
+        max_new=args.max_new,
+        continue_on_error=not args.fail_fast,
+    )
+
+    with State(state_path) as state:
+        mirror = Mirror(linkding, karakeep, state, options)
+        try:
+            stats = mirror.run()
+        except KeyboardInterrupt:
+            log.warning("interrupted - progress so far is saved, just run mirror again")
+            return 130
+
+    log.info("done:\n%s", stats.render())
+
+    for title, entries in (
+        ("conflicts - left untouched on both sides", stats.conflicts),
+        ("deleted in linkding - kept in Karakeep", stats.deleted_in_linkding),
+        ("deleted in Karakeep - kept in linkding", stats.deleted_in_karakeep),
+        ("skipped", stats.skipped),
+    ):
+        if not entries:
+            continue
+        log.warning("%s (%d):", title, len(entries))
+        for entry in entries[:20]:
+            log.warning("  %s", entry)
+        if len(entries) > 20:
+            log.warning("  ... and %d more", len(entries) - 20)
+
+    if stats.errors:
+        log.warning("%d failure(s):", len(stats.errors))
+        for msg in stats.errors[:20]:
+            log.warning("  %s", msg)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(getattr(args, "log_level", "INFO"))
@@ -205,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_status(cfg, state_path)
         if args.command == "sync":
             return cmd_sync(cfg, state_path, args)
+        if args.command == "mirror":
+            return cmd_mirror(cfg, state_path, args)
     except SyncError as exc:
         log.error("%s", exc)
         return 2

@@ -7,12 +7,26 @@ rebuilt from the two servers (bookmarks via Karakeep's check-url, assets via the
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from typing import Iterator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# Added in v2 for the two-way mirror: the values as they were at the end of the
+# last successful sync. They are the common ancestor a three-way merge needs to
+# tell "linkding changed this" from "Karakeep changed this" - timestamps cannot,
+# because both sides also touch records on their own (Karakeep's crawler, and
+# linkding whenever an asset is uploaded).
+_BASELINE_COLUMNS = {
+    "base_set": "INTEGER NOT NULL DEFAULT 0",
+    "base_title": "TEXT",
+    "base_note": "TEXT",
+    "base_archived": "INTEGER",
+    "base_tags": "TEXT",
+}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -64,10 +78,20 @@ class State:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(_SCHEMA)
+        self._add_missing_columns()
         self.db.execute(
             "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),
         )
+        self.set_meta("schema_version", str(SCHEMA_VERSION))
+        self.db.commit()
+
+    def _add_missing_columns(self) -> None:
+        """Additive migration. Idempotent, so no version bookkeeping needed."""
+        have = {row[1] for row in self.db.execute("PRAGMA table_info(bookmarks)")}
+        for name, decl in _BASELINE_COLUMNS.items():
+            if name not in have:
+                self.db.execute(f"ALTER TABLE bookmarks ADD COLUMN {name} {decl}")
         self.db.commit()
 
     def close(self) -> None:
@@ -103,6 +127,42 @@ class State:
             """,
             (ld_id, kk_id, url, date_modified, int(archived), _now()),
         )
+        self.db.commit()
+
+    def get_bookmark_by_kk_id(self, kk_id: str) -> sqlite3.Row | None:
+        with closing(self.db.execute(
+            "SELECT * FROM bookmarks WHERE kk_id = ?", (kk_id,)
+        )) as cur:
+            return cur.fetchone()
+
+    def get_baseline(self, ld_id: int) -> dict | None:
+        """The last agreed-on state of a pair, or None if never established."""
+        row = self.get_bookmark(ld_id)
+        if row is None or not row["base_set"]:
+            return None
+        return {
+            "title": row["base_title"] or "",
+            "note": row["base_note"] or "",
+            "archived": bool(row["base_archived"]),
+            "tags": set(json.loads(row["base_tags"] or "[]")),
+        }
+
+    def record_baseline(
+        self, ld_id: int, title: str, note: str, archived: bool, tags: set[str]
+    ) -> None:
+        self.db.execute(
+            """
+            UPDATE bookmarks
+               SET base_set = 1, base_title = ?, base_note = ?,
+                   base_archived = ?, base_tags = ?
+             WHERE ld_id = ?
+            """,
+            (title, note, int(archived), json.dumps(sorted(tags)), ld_id),
+        )
+        self.db.commit()
+
+    def clear_baseline(self, ld_id: int) -> None:
+        self.db.execute("UPDATE bookmarks SET base_set = 0 WHERE ld_id = ?", (ld_id,))
         self.db.commit()
 
     def forget_bookmark(self, ld_id: int) -> None:

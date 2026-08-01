@@ -28,9 +28,12 @@ def test_creates_bookmark_with_tags_and_seeds_the_archive(linkding, karakeep, st
 
     assert stats.bookmarks_created == 1
     bookmark = karakeep.only_bookmark()
-    assert bookmark["url"] == "https://example.com/a"
+    assert karakeep.url_of(bookmark) == "https://example.com/a"
     assert bookmark["title"] == "An article"
-    assert bookmark["note"] == "short blurb\n\nmy notes"
+    # linkding's `description` is site metadata and maps to Karakeep's
+    # crawler-owned description, not into the user note.
+    assert bookmark["note"] == "my notes"
+    assert bookmark["content"]["description"] == "short blurb"
     assert bookmark["createdAt"] == "2023-05-06T07:08:09Z"
     assert bookmark["archived"] is False
     assert {t["name"] for t in bookmark["tags"]} == {"python", "reading"}
@@ -49,7 +52,7 @@ def test_archived_linkding_bookmarks_land_archived_in_karakeep(linkding, karakee
 
     run(linkding, karakeep, state)
 
-    by_url = {b["url"]: b for b in karakeep.bookmarks.values()}
+    by_url = {karakeep.url_of(b): b for b in karakeep.store.values()}
     assert by_url["https://example.com/live"]["archived"] is False
     assert by_url["https://example.com/old"]["archived"] is True
 
@@ -60,7 +63,7 @@ def test_only_flag_restricts_the_section(linkding, karakeep, state):
 
     run(linkding, karakeep, state, include_active=False)
 
-    assert [b["url"] for b in karakeep.bookmarks.values()] == ["https://example.com/old"]
+    assert [karakeep.url_of(b) for b in karakeep.store.values()] == ["https://example.com/old"]
 
 
 def test_all_archive_versions_are_kept_newest_is_the_rendered_one(
@@ -119,7 +122,7 @@ def test_rerun_is_a_no_op(linkding, karakeep, state):
 
     stats = run(linkding, karakeep, state)
 
-    assert len(karakeep.bookmarks) == 1
+    assert len(karakeep.store) == 1
     assert karakeep.uploads == uploads_after_first
     assert stats.assets_uploaded == 0
     assert stats.tags_attached == 0
@@ -143,7 +146,7 @@ def test_rerun_without_state_reuses_the_existing_bookmark_and_archives(
     with State(str(tmp_path / "fresh.sqlite3")) as fresh_state:
         stats = run(linkding, karakeep, fresh_state)
 
-    assert len(karakeep.bookmarks) == 1
+    assert len(karakeep.store) == 1
     assert karakeep.uploads == uploads_after_first
     assert stats.bookmarks_adopted == 1
     assert stats.assets_uploaded == 0
@@ -237,7 +240,7 @@ def test_oversized_archives_are_skipped_and_recorded(linkding, karakeep, state):
     assert len(skipped) == 1
     assert skipped[0]["ld_asset_id"] == 10
     # The bookmark itself still made it across.
-    assert len(karakeep.bookmarks) == 1
+    assert len(karakeep.store) == 1
     # And the too-large file was pulled from linkding exactly once, not once
     # for the seeding pass and again for the asset pass.
     assert linkding.downloads == [10]
@@ -262,7 +265,7 @@ def test_tags_added_inside_karakeep_are_never_removed(linkding, karakeep, state)
     run(linkding, karakeep, state)
 
     bookmark_id = karakeep.only_bookmark()["id"]
-    karakeep.bookmarks[bookmark_id]["tags"].append(
+    karakeep.store[bookmark_id]["tags"].append(
         {"id": "ai1", "name": "ai-topic", "attachedBy": "ai"}
     )
 
@@ -289,7 +292,7 @@ def test_dry_run_writes_nothing(linkding, karakeep, state):
 
     stats = run(linkding, karakeep, state, dry_run=True)
 
-    assert karakeep.bookmarks == {}
+    assert karakeep.store == {}
     assert karakeep.uploads == []
     assert stats.bookmarks_seen == 1
     assert state.counts()["bookmarks"] == 0
@@ -300,11 +303,11 @@ def test_a_deleted_karakeep_bookmark_is_recreated(linkding, karakeep, state):
     linkding.add_asset(1, 10, date_created="2023-01-01T00:00:00Z")
     run(linkding, karakeep, state)
 
-    karakeep.bookmarks.clear()
+    karakeep.store.clear()
     stats = run(linkding, karakeep, state)
 
     assert stats.bookmarks_created == 1
-    assert len(karakeep.bookmarks) == 1
+    assert len(karakeep.store) == 1
     assert karakeep.precrawled_of(karakeep.only_bookmark()["id"]) is not None
 
 
@@ -350,7 +353,7 @@ def test_limit_stops_early(linkding, karakeep, state):
     stats = run(linkding, karakeep, state, limit=2)
 
     assert stats.bookmarks_seen == 2
-    assert len(karakeep.bookmarks) == 2
+    assert len(karakeep.store) == 2
 
 
 def test_modified_since_filters(linkding, karakeep, state):
@@ -359,7 +362,7 @@ def test_modified_since_filters(linkding, karakeep, state):
 
     run(linkding, karakeep, state, modified_since="2024-01-01T00:00:00Z")
 
-    assert [b["url"] for b in karakeep.bookmarks.values()] == ["https://example.com/new"]
+    assert [karakeep.url_of(b) for b in karakeep.store.values()] == ["https://example.com/new"]
 
 
 def test_website_title_is_used_when_the_user_set_no_title(linkding, karakeep, state):
