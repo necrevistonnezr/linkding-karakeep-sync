@@ -13,6 +13,27 @@ def test_filename_is_ascii_only_so_karakeep_does_not_rewrite_it():
     assert ld_asset_id_from_filename(name) == 7
 
 
+def test_linkdings_own_snapshot_names_keep_the_html_extension():
+    """linkding labels its captures "HTML snapshot from 01.08.2026" - the
+    trailing year must not be mistaken for the file extension."""
+    name = build_asset_filename(
+        6267, "HTML snapshot from 01.08.2026", "2026-08-01T04:54:22.721133Z", "text/html"
+    )
+    assert name == "2026-08-01_HTML-snapshot-from-01.08.2026_ld6267.html"
+    assert ld_asset_id_from_filename(name) == 6267
+
+
+def test_an_existing_matching_extension_is_not_doubled():
+    name = build_asset_filename(5, "page.HTML", "2024-01-02T00:00:00Z", "text/html")
+    assert name == "2024-01-02_page_ld5.html"
+
+
+def test_unknown_content_types_fall_back_to_the_display_name_extension():
+    name = build_asset_filename(6, "clip.webm", "2024-01-02T00:00:00Z", "video/webm")
+    assert name == "2024-01-02_clip_ld6.webm"
+    assert ld_asset_id_from_filename(name) == 6
+
+
 def test_filename_falls_back_when_linkding_has_no_display_name():
     name = build_asset_filename(9, None, None, "application/pdf")
     assert name == "unknown-date_archive_ld9.pdf"

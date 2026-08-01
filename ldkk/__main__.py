@@ -15,33 +15,47 @@ from .util import SyncError, log, setup_logging
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="ldkk",
-        description="Sync bookmarks, tags and SingleFile archives from linkding to Karakeep.",
-    )
-    parser.add_argument("--version", action="version", version=f"ldkk {__version__}")
-    parser.add_argument(
+    # Shared options live on a parent parser so they are accepted on either side
+    # of the subcommand: `ldkk --state x sync` and `ldkk sync --state x` both work.
+    # Their default is SUPPRESS, otherwise the subparser would re-apply its own
+    # defaults on top of whatever was already given before the subcommand.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
         "--env-file",
-        default=DEFAULT_ENV_FILE,
+        default=argparse.SUPPRESS,
         help=f"path to the .env file (default: {DEFAULT_ENV_FILE})",
     )
-    parser.add_argument(
+    common.add_argument(
         "--state",
+        default=argparse.SUPPRESS,
         help="path to the sync state database (default: LDKK_STATE_DB or state.sqlite3)",
     )
-    parser.add_argument(
+    common.add_argument(
         "--log-level",
-        default="INFO",
+        default=argparse.SUPPRESS,
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         help="log verbosity (default: INFO)",
     )
 
+    parser = argparse.ArgumentParser(
+        prog="ldkk",
+        parents=[common],
+        description="Sync bookmarks, tags and SingleFile archives from linkding to Karakeep.",
+    )
+    parser.add_argument("--version", action="version", version=f"ldkk {__version__}")
+
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("check", help="verify both APIs are reachable and the tokens work")
-    sub.add_parser("status", help="show what the local state database knows")
+    sub.add_parser(
+        "check",
+        parents=[common],
+        help="verify both APIs are reachable and the tokens work",
+    )
+    sub.add_parser(
+        "status", parents=[common], help="show what the local state database knows"
+    )
 
-    run = sub.add_parser("sync", help="run the sync")
+    run = sub.add_parser("sync", parents=[common], help="run the sync")
     run.add_argument(
         "--dry-run",
         action="store_true",
@@ -179,11 +193,11 @@ def cmd_sync(cfg: Config, state_path: str, args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    setup_logging(args.log_level)
+    setup_logging(getattr(args, "log_level", "INFO"))
 
     try:
-        cfg = load_config(args.env_file)
-        state_path = args.state or cfg.state_db
+        cfg = load_config(getattr(args, "env_file", DEFAULT_ENV_FILE))
+        state_path = getattr(args, "state", None) or cfg.state_db
 
         if args.command == "check":
             return cmd_check(cfg)

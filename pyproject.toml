@@ -1,6 +1,6 @@
 [project]
 name = "linkding-karakeep-sync"
-version = "1.0.0"
+version = "1.0.1"
 description = "One-way sync of bookmarks, tags and SingleFile HTML archives from linkding to Karakeep"
 requires-python = ">=3.10"
 dependencies = [

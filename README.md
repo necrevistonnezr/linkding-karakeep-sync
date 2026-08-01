@@ -184,6 +184,10 @@ Skript längst fertig ist.
 * **HTTP 413** – Archiv größer als `MAX_ASSET_SIZE_MB` auf der Karakeep-Seite.
   Entweder dort erhöhen oder mit `--max-asset-mb` sauber überspringen; die
   übersprungenen Archive stehen danach in `ldkk status`.
+  Achtung: die Größe, die linkding im API meldet (`file_size`), ist die
+  **komprimierte** Größe auf der Platte. Ein Snapshot mit gemeldeten 1,8 MB kann
+  entpackt 3,1 MB haben – und genau das schickt der Sync an Karakeep. Deshalb
+  greift `--max-asset-mb` erst nach dem Download, auf der echten Größe.
 * **Fehlgeschlagene Lesezeichen** stoppen den Lauf nicht. Am Ende erscheint eine
   Zusammenfassung, der Exit-Code ist dann `1`.
 * **Umbenennungen in Karakeep**: Wird der Dateiname eines Archivs in Karakeep
@@ -221,6 +225,23 @@ ldkk/
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 Versionierung nach [SemVer](https://semver.org/lang/de/).
+
+### [1.0.1] – 2026-08-01
+
+Korrekturen aus dem ersten Lauf gegen die echten Instanzen.
+
+#### Behoben
+
+* Dateiendung wird jetzt aus dem Content-Type abgeleitet statt aus dem
+  Anzeigenamen. linkding nennt seine eigenen Captures „HTML snapshot from
+  01.08.2026“ – die Jahreszahl am Ende wurde vorher als Dateiendung gelesen, und
+  die Archive landeten als `….2026` in Karakeep.
+* Ein Archiv oberhalb des Größenlimits wurde zweimal von linkding geladen (beim
+  Vorbereiten des Lesezeichens und noch einmal im Asset-Durchlauf) und doppelt
+  als übersprungen gezählt.
+* `--state`, `--env-file` und `--log-level` funktionieren jetzt auf beiden Seiten
+  des Unterbefehls. Vorher wurden sie stillschweigend verworfen, wenn sie hinter
+  `sync` standen.
 
 ### [1.0.0] – 2026-08-01
 

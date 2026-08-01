@@ -90,6 +90,12 @@ def human_size(num: float) -> str:
     return f"{num:.1f} TiB"
 
 
+EXTENSION_BY_CONTENT_TYPE = {
+    "text/html": ".html",
+    "application/pdf": ".pdf",
+}
+
+
 def build_asset_filename(
     ld_asset_id: int,
     display_name: str | None,
@@ -101,19 +107,23 @@ def build_asset_filename(
     The date comes first so the attachment list in Karakeep sorts and reads
     chronologically; the `_ld<id>` suffix is the reconciliation key.
     """
-    date = (date_created or "")[:10] or "unknown-date"
-    date = _UNSAFE.sub("-", date)
+    date = _UNSAFE.sub("-", (date_created or "")[:10]) or "unknown-date"
 
-    stem, ext = os.path.splitext(display_name or "")
-    stem = _UNSAFE.sub("-", stem).strip("-._")[:60] or "archive"
+    # The extension follows the content type, never the display name: linkding
+    # labels its own captures "HTML snapshot from 01.08.2026", and splitext
+    # would happily read that trailing year as the extension.
+    ext = EXTENSION_BY_CONTENT_TYPE.get((content_type or "").split(";")[0].strip(), "")
 
-    ext = _UNSAFE.sub("", ext.lower())
+    stem = display_name or ""
+    if ext and stem.lower().endswith(ext):
+        stem = stem[: -len(ext)]
     if not ext:
-        ext = {
-            "text/html": ".html",
-            "application/pdf": ".pdf",
-        }.get((content_type or "").split(";")[0].strip(), ".bin")
+        _, raw_ext = os.path.splitext(stem)
+        ext = _UNSAFE.sub("", raw_ext.lower()) or ".bin"
+        if raw_ext:
+            stem = stem[: -len(raw_ext)]
 
+    stem = _UNSAFE.sub("-", stem).strip("-._")[:60] or "archive"
     return f"{date}_{stem}_ld{ld_asset_id}{ext}"
 
 
