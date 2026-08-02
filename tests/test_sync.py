@@ -196,7 +196,11 @@ def test_incomplete_and_unsupported_assets_are_ignored(linkding, karakeep, state
     linkding.add_bookmark(1, "https://example.com/a")
     linkding.add_asset(1, 10, date_created="2023-01-01T00:00:00Z", status="pending")
     linkding.add_asset(
-        1, 11, date_created="2023-01-02T00:00:00Z", content_type="image/png"
+        1,
+        11,
+        date_created="2023-01-02T00:00:00Z",
+        display_name="notes.docx",
+        content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     )
     linkding.add_asset(1, 12, date_created="2023-01-03T00:00:00Z")
 
@@ -204,6 +208,66 @@ def test_incomplete_and_unsupported_assets_are_ignored(linkding, karakeep, state
 
     assert stats.assets_uploaded == 1
     assert karakeep.uploads == ["2023-01-03_page_ld12.html"]
+    # The one Karakeep cannot take is reported rather than silently dropped.
+    assert stats.assets_skipped == 1
+    assert [row["ld_asset_id"] for row in state.skipped()] == [11]
+
+
+def test_files_attached_by_hand_in_linkding_are_synced_too(linkding, karakeep, state):
+    """Not just SingleFile captures - anything Karakeep accepts as an upload."""
+    linkding.add_bookmark(1, "https://example.com/a")
+    linkding.add_asset(1, 10, date_created="2023-01-01T00:00:00Z", display_name="page.html")
+    linkding.add_asset(
+        1,
+        11,
+        date_created="2023-02-01T00:00:00Z",
+        display_name="paper.pdf",
+        content_type="application/pdf",
+        body=b"%PDF-1.4",
+    )
+    linkding.add_asset(
+        1,
+        12,
+        date_created="2023-03-01T00:00:00Z",
+        display_name="diagram.png",
+        content_type="image/png",
+        body=b"\x89PNG",
+    )
+
+    stats = run(linkding, karakeep, state)
+
+    assert stats.assets_uploaded == 3
+    assert sorted(karakeep.uploads) == [
+        "2023-01-01_page_ld10.html",
+        "2023-02-01_paper_ld11.pdf",
+        "2023-03-01_diagram_ld12.png",
+    ]
+
+
+def test_a_file_added_later_lands_on_the_existing_bookmark(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/a")
+    linkding.add_asset(1, 10, date_created="2023-01-01T00:00:00Z")
+    run(linkding, karakeep, state)
+    bookmark_id = karakeep.only_bookmark()["id"]
+
+    # A PDF is attached to the same linkding bookmark afterwards.
+    linkding.add_asset(
+        1,
+        11,
+        date_created="2024-05-01T00:00:00Z",
+        display_name="report.pdf",
+        content_type="application/pdf",
+        body=b"%PDF-1.4",
+    )
+    stats = run(linkding, karakeep, state)
+
+    assert stats.bookmarks_created == 0
+    assert len(karakeep.store) == 1
+    assert stats.assets_uploaded == 1
+    names = [a["fileName"] for a in karakeep.assets_of(bookmark_id)]
+    assert "2024-05-01_report_ld11.pdf" in names
+    # The HTML archive still renders; the PDF is an attachment next to it.
+    assert karakeep.precrawled_of(bookmark_id)["fileName"].endswith("_ld10.html")
 
 
 def test_pdf_assets_are_attached_as_plain_files(linkding, karakeep, state):
@@ -244,6 +308,20 @@ def test_oversized_archives_are_skipped_and_recorded(linkding, karakeep, state):
     # And the too-large file was pulled from linkding exactly once, not once
     # for the seeding pass and again for the asset pass.
     assert linkding.downloads == [10]
+
+
+def test_the_one_way_import_ignores_a_synced_summary_block(linkding, karakeep, state):
+    """The mirror can park a Karakeep summary at the end of the linkding note.
+    `sync` must not push that back as if the user had typed it."""
+    linkding.add_bookmark(
+        1,
+        "https://example.com/a",
+        notes="my note\n\n<!-- ldkk:summary -->\n**Karakeep summary**\n\nAI text.",
+    )
+
+    run(linkding, karakeep, state)
+
+    assert karakeep.only_bookmark()["note"] == "my note"
 
 
 def test_metadata_changes_in_linkding_are_pushed(linkding, karakeep, state):

@@ -129,7 +129,24 @@ def build_parser() -> argparse.ArgumentParser:
     mirror.add_argument(
         "--no-archives",
         action="store_true",
-        help="mirror bookmarks, metadata and tags only, no SingleFile archives",
+        help="mirror bookmarks, metadata and tags only, no attached files",
+    )
+    mirror.add_argument(
+        "--no-ai-tags",
+        action="store_true",
+        help=(
+            "keep Karakeep's AI-generated tags out of linkding. They are also "
+            "never removed then, whereas by default they merge like any other tag"
+        ),
+    )
+    mirror.add_argument(
+        "--summaries",
+        action="store_true",
+        help=(
+            "append Karakeep's AI summary to the linkding note, behind a marker. "
+            "linkding has no summary field; the block is managed by the sync and "
+            "stays out of the note merge"
+        ),
     )
     mirror.add_argument(
         "--max-asset-mb",
@@ -241,6 +258,8 @@ def cmd_mirror(cfg: Config, state_path: str, args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         max_asset_mb=args.max_asset_mb or cfg.max_asset_mb,
         mirror_archives=not args.no_archives,
+        include_ai_tags=not args.no_ai_tags,
+        sync_summaries=args.summaries,
         max_new=args.max_new,
         continue_on_error=not args.fail_fast,
     )

@@ -99,6 +99,13 @@ def human_size(num: float) -> str:
 EXTENSION_BY_CONTENT_TYPE = {
     "text/html": ".html",
     "application/pdf": ".pdf",
+    "image/gif": ".gif",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/x-matroska": ".mkv",
 }
 
 

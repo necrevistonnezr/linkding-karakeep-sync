@@ -39,8 +39,8 @@ def test_a_karakeep_only_bookmark_is_created_in_linkding(linkding, karakeep, sta
     assert created["title"] == "From Karakeep"
     assert created["notes"] == "a note"
     assert created["description"] == "site summary"
-    # AI-attached tags stay in Karakeep.
-    assert created["tag_names"] == ["manual"]
+    # AI-attached tags come along by default.
+    assert sorted(created["tag_names"]) == ["ai-guess", "manual"]
 
 
 def test_an_archived_karakeep_bookmark_lands_archived_in_linkding(linkding, karakeep, state):
@@ -107,14 +107,49 @@ def test_the_same_linkding_bookmark_stays_the_mirrored_one(linkding, karakeep, s
     assert karakeep.only_bookmark()["title"] == "Changed"
 
 
-def test_non_link_bookmarks_are_skipped_with_a_reason(linkding, karakeep, state):
+def test_bookmarks_without_a_url_are_skipped_with_a_reason(linkding, karakeep, state):
     karakeep.add_bookmark("", type="text")
 
     stats = mirror(linkding, karakeep, state)
 
     assert stats.created_in_linkding == 0
     assert len(stats.skipped) == 1
-    assert "not a link" in stats.skipped[0]
+    assert "no URL" in stats.skipped[0]
+
+
+def test_a_bookmark_karakeep_turned_into_an_asset_is_not_seen_as_deleted(
+    linkding, karakeep, state
+):
+    """When a URL points at a PDF, Karakeep's crawler converts the bookmark to
+    type `asset` and moves the address to sourceUrl. It is the same bookmark."""
+    linkding.add_bookmark(1, "https://example.com/paper.pdf")
+    seed(linkding, karakeep, state)
+    kk_id = karakeep.only_bookmark()["id"]
+
+    content = karakeep.store[kk_id]["content"]
+    content["type"] = "asset"
+    content["sourceUrl"] = content.pop("url")
+
+    stats = mirror(linkding, karakeep, state)
+
+    assert stats.deleted_in_karakeep == []
+    assert stats.pairs == 1
+    assert stats.created_in_karakeep == 0
+    assert len(karakeep.store) == 1
+
+
+def test_an_asset_bookmark_still_merges_its_metadata(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/paper.pdf", title="Original")
+    seed(linkding, karakeep, state)
+    kk_id = karakeep.only_bookmark()["id"]
+    content = karakeep.store[kk_id]["content"]
+    content["type"] = "asset"
+    content["sourceUrl"] = content.pop("url")
+
+    karakeep.store[kk_id]["title"] = "Renamed in Karakeep"
+    mirror(linkding, karakeep, state)
+
+    assert linkding.bookmarks_by_id[1]["title"] == "Renamed in Karakeep"
 
 
 # -- field merging -------------------------------------------------------
@@ -353,7 +388,7 @@ def test_tags_added_in_karakeep_reach_linkding(linkding, karakeep, state):
     assert sorted(linkding.bookmarks_by_id[1]["tag_names"]) == ["added-there", "keep"]
 
 
-def test_ai_tags_never_reach_linkding(linkding, karakeep, state):
+def test_ai_tags_reach_linkding_by_default(linkding, karakeep, state):
     linkding.add_bookmark(1, "https://example.com/a", tag_names=["keep"])
     seed(linkding, karakeep, state)
 
@@ -362,8 +397,38 @@ def test_ai_tags_never_reach_linkding(linkding, karakeep, state):
     )
     mirror(linkding, karakeep, state)
 
+    assert sorted(linkding.bookmarks_by_id[1]["tag_names"]) == ["keep", "robot-topic"]
+    # ... and it stays in Karakeep too.
+    assert "robot-topic" in {t["name"] for t in karakeep.only_bookmark()["tags"]}
+
+
+def test_no_ai_tags_keeps_them_out_of_linkding(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/a", tag_names=["keep"])
+    seed(linkding, karakeep, state)
+
+    karakeep.only_bookmark()["tags"].append(
+        {"id": "ai1", "name": "robot-topic", "attachedBy": "ai"}
+    )
+    mirror(linkding, karakeep, state, include_ai_tags=False)
+
     assert linkding.bookmarks_by_id[1]["tag_names"] == ["keep"]
-    # ... and the AI tag survives in Karakeep.
+    assert "robot-topic" in {t["name"] for t in karakeep.only_bookmark()["tags"]}
+
+
+def test_an_ai_tag_is_never_removed_from_karakeep_when_excluded(
+    linkding, karakeep, state
+):
+    """With --no-ai-tags they are invisible to the merge, so a tag missing on
+    the linkding side can never be read as "remove it"."""
+    linkding.add_bookmark(1, "https://example.com/a", tag_names=["keep"])
+    seed(linkding, karakeep, state)
+    karakeep.only_bookmark()["tags"].append(
+        {"id": "ai1", "name": "robot-topic", "attachedBy": "ai"}
+    )
+
+    mirror(linkding, karakeep, state, include_ai_tags=False)
+    mirror(linkding, karakeep, state, include_ai_tags=False)
+
     assert "robot-topic" in {t["name"] for t in karakeep.only_bookmark()["tags"]}
 
 
@@ -386,6 +451,100 @@ def test_a_tag_removed_in_karakeep_is_removed_in_linkding(linkding, karakeep, st
     mirror(linkding, karakeep, state)
 
     assert linkding.bookmarks_by_id[1]["tag_names"] == ["stay"]
+
+
+# -- AI summaries --------------------------------------------------------
+
+
+def test_summaries_are_off_by_default(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/a", notes="my note")
+    karakeep.add_bookmark("https://example.com/a", note="my note")
+    karakeep.only_bookmark()["summary"] = "The AI thinks this is about X."
+
+    mirror(linkding, karakeep, state)
+
+    assert linkding.bookmarks_by_id[1]["notes"] == "my note"
+
+
+def test_a_summary_is_appended_behind_the_marker(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/a", notes="my note")
+    karakeep.add_bookmark("https://example.com/a", note="my note")
+    karakeep.only_bookmark()["summary"] = "The AI thinks this is about X."
+
+    mirror(linkding, karakeep, state, sync_summaries=True)
+
+    notes = linkding.bookmarks_by_id[1]["notes"]
+    assert notes.startswith("my note")
+    assert "<!-- ldkk:summary -->" in notes
+    assert "The AI thinks this is about X." in notes
+
+
+def test_the_summary_block_never_leaks_into_karakeeps_note(linkding, karakeep, state):
+    """The note is a mirrored field, so an unstripped block would bounce back
+    into Karakeep and then be appended to again on the next run."""
+    linkding.add_bookmark(1, "https://example.com/a", notes="my note")
+    karakeep.add_bookmark("https://example.com/a", note="my note")
+    karakeep.only_bookmark()["summary"] = "Summary text."
+
+    for _ in range(3):
+        mirror(linkding, karakeep, state, sync_summaries=True)
+
+    assert karakeep.only_bookmark()["note"] == "my note"
+    assert linkding.bookmarks_by_id[1]["notes"].count("<!-- ldkk:summary -->") == 1
+
+
+def test_a_changed_summary_is_refreshed_in_place(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/a", notes="my note")
+    karakeep.add_bookmark("https://example.com/a", note="my note")
+    karakeep.only_bookmark()["summary"] = "First take."
+    mirror(linkding, karakeep, state, sync_summaries=True)
+
+    karakeep.only_bookmark()["summary"] = "Better take."
+    mirror(linkding, karakeep, state, sync_summaries=True)
+
+    notes = linkding.bookmarks_by_id[1]["notes"]
+    assert "Better take." in notes
+    assert "First take." not in notes
+    assert notes.count("<!-- ldkk:summary -->") == 1
+
+
+def test_editing_the_note_around_a_summary_block_still_merges(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/a", notes="original")
+    karakeep.add_bookmark("https://example.com/a", note="original")
+    karakeep.only_bookmark()["summary"] = "Summary text."
+    mirror(linkding, karakeep, state, sync_summaries=True)
+
+    # The user rewrites their own note in linkding, leaving the block alone.
+    raw = linkding.bookmarks_by_id[1]["notes"]
+    linkding.bookmarks_by_id[1]["notes"] = raw.replace("original", "rewritten")
+    mirror(linkding, karakeep, state, sync_summaries=True)
+
+    assert karakeep.only_bookmark()["note"] == "rewritten"
+    assert "Summary text." in linkding.bookmarks_by_id[1]["notes"]
+
+
+def test_turning_summaries_off_removes_the_block_again(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/a", notes="my note")
+    karakeep.add_bookmark("https://example.com/a", note="my note")
+    karakeep.only_bookmark()["summary"] = "Summary text."
+    mirror(linkding, karakeep, state, sync_summaries=True)
+
+    mirror(linkding, karakeep, state, sync_summaries=False)
+
+    assert linkding.bookmarks_by_id[1]["notes"] == "my note"
+
+
+def test_a_summary_with_no_note_stands_on_its_own(linkding, karakeep, state):
+    linkding.add_bookmark(1, "https://example.com/a", notes="")
+    karakeep.add_bookmark("https://example.com/a")
+    karakeep.only_bookmark()["summary"] = "Summary text."
+
+    mirror(linkding, karakeep, state, sync_summaries=True)
+
+    notes = linkding.bookmarks_by_id[1]["notes"]
+    assert notes.startswith("<!-- ldkk:summary -->")
+    assert "Summary text." in notes
+    assert karakeep.only_bookmark()["note"] in (None, "")
 
 
 # -- archives ------------------------------------------------------------

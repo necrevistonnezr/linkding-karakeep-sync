@@ -20,14 +20,39 @@ def ld_title(ld_bm: dict) -> str:
     return ""
 
 
+# linkding has no field for Karakeep's AI summary, so it rides along at the end
+# of the note behind this marker. Everything from the marker onwards is managed
+# by the sync and kept out of the note merge entirely, so it can never be
+# mistaken for something the user typed.
+SUMMARY_MARKER = "<!-- ldkk:summary -->"
+SUMMARY_HEADING = "**Karakeep summary**"
+
+
+def ld_notes_raw(ld_bm: dict) -> str:
+    """The note field exactly as linkding stores it, summary block included."""
+    return (ld_bm.get("notes") or "").strip()
+
+
 def ld_note(ld_bm: dict) -> str:
-    """linkding's hand-written note.
+    """linkding's hand-written note, without any synced summary block.
 
     Deliberately *not* merged with `description`: that one holds the site's own
     summary, mirrors Karakeep's crawler-owned `content.description`, and folding
     the two together could not be undone when writing back.
     """
-    return (ld_bm.get("notes") or "").strip()
+    return strip_summary(ld_notes_raw(ld_bm))
+
+
+def strip_summary(notes: str) -> str:
+    return notes.split(SUMMARY_MARKER)[0].strip()
+
+
+def compose_notes(note: str, summary: str) -> str:
+    """Put the user note and the synced summary block back together."""
+    if not summary:
+        return note
+    block = f"{SUMMARY_MARKER}\n{SUMMARY_HEADING}\n\n{summary}"
+    return f"{note}\n\n{block}" if note else block
 
 
 def ld_description(ld_bm: dict) -> str:
@@ -85,8 +110,15 @@ def kk_note(kk_bm: dict) -> str:
 
 
 def kk_url(kk_bm: dict) -> str:
-    """Karakeep keeps the URL on the content object, not at the top level."""
-    return ((kk_bm.get("content") or {}).get("url") or "").strip()
+    """The bookmark's URL. Karakeep keeps it on the content object.
+
+    Link bookmarks carry it as `url`. When a URL turns out to point at a PDF or
+    an image, Karakeep's crawler converts the bookmark to type `asset` and the
+    original address moves to `sourceUrl` - it is still the same bookmark and
+    still matches the same linkding one.
+    """
+    content = kk_bm.get("content") or {}
+    return (content.get("url") or content.get("sourceUrl") or "").strip()
 
 
 def kk_is_link(kk_bm: dict) -> bool:
@@ -97,11 +129,16 @@ def kk_archived(kk_bm: dict) -> bool:
     return bool(kk_bm.get("archived"))
 
 
+def kk_summary(kk_bm: dict) -> str:
+    """Karakeep's AI-generated summary. linkding has no equivalent field."""
+    return (kk_bm.get("summary") or "").strip()
+
+
 def kk_human_tags(kk_bm: dict) -> set[str]:
     """Only tags a human attached.
 
-    Karakeep records `attachedBy` per tag. Tags its AI added stay out of the
-    merge entirely: they are never written to linkding and never removed here.
+    Karakeep records `attachedBy` per tag, so AI-generated ones can be kept out
+    of the merge: never written to linkding and never removed.
     """
     return {
         (t.get("name") or "").strip()
@@ -116,6 +153,10 @@ def kk_ai_tags(kk_bm: dict) -> set[str]:
         for t in (kk_bm.get("tags") or [])
         if t.get("attachedBy") == "ai" and (t.get("name") or "").strip()
     }
+
+
+def kk_tags(kk_bm: dict, *, include_ai: bool) -> set[str]:
+    return kk_human_tags(kk_bm) | (kk_ai_tags(kk_bm) if include_ai else set())
 
 
 def same_tags(left: set[str], right: set[str]) -> bool:

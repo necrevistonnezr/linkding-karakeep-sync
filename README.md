@@ -29,7 +29,8 @@ The order matters: run `sync` until everything is in Karakeep, then use only
 | `tag_names` | tags | → additive only | ↔ including removals |
 | `is_archived` | `archived` | → | ↔ |
 | assets (`text/html`) | `precrawledArchive` + `userUploaded` | → all versions | ↔ |
-| assets (`application/pdf`) | `userUploaded` | → | → |
+| assets (other files) | `userUploaded` | → | → |
+| – | `summary` | – | → opt-in, see `--summaries` |
 
 Not synced (no counterpart in the Karakeep API): `unread`, `shared`,
 `web_archive_snapshot_url`.
@@ -38,6 +39,18 @@ Every mirrored field maps **1:1** by design. linkding's `description` and
 `notes` are deliberately *not* merged into one Karakeep field — a merge cannot
 be undone when writing back. In both systems `description` is the site's own
 summary and `notes`/`note` is the hand-written text.
+
+### Attached files
+
+Every file linkding holds against a bookmark is synced, not just the HTML
+archives — a PDF, image or video you attached by hand goes across as a
+`userUploaded` attachment on the Karakeep bookmark. Attach one to a bookmark
+that is already synced, run the sync again, and it lands on the existing
+Karakeep bookmark rather than creating a new one.
+
+Karakeep accepts HTML, PDF, GIF/JPEG/PNG/WebP and MP4/WebM/MKV. Anything else
+(a `.docx`, say) is reported as skipped and listed by `ldkk status` instead of
+failing the run.
 
 ### SingleFile archives
 
@@ -70,10 +83,36 @@ inside Karakeep (AI-generated ones in particular). A tag removed in linkding
 therefore stays in Karakeep.
 
 `mirror` reconciles the tag set in both directions: what is added on one side is
-added on the other, what is removed on one side disappears on the other.
-**AI tags are exempt**: Karakeep records per tag whether a human or its AI
-attached it (`attachedBy`). AI tags are never written to linkding and never
-removed.
+added on the other, what is removed on one side disappears on the other. That
+includes the tags Karakeep's AI generates — they travel to linkding like any
+other tag.
+
+Karakeep records per tag whether a human or its AI attached it (`attachedBy`),
+so `--no-ai-tags` can keep them out of linkding. That also makes them invisible
+to the merge, which means the mirror can then never remove one either.
+
+Note that `sync` (the one-way import) never removes a tag in either mode, so it
+cannot clobber AI tags.
+
+### AI summaries
+
+Karakeep can generate a summary per bookmark. linkding has no field for it, so
+`--summaries` appends it to the linkding note behind a marker:
+
+```
+my own note
+
+<!-- ldkk:summary -->
+**Karakeep summary**
+
+...the generated text...
+```
+
+Everything from the marker onwards is managed by the sync: it is refreshed when
+the summary changes, removed again when you drop `--summaries`, and kept out of
+the note merge entirely — so it can never be mistaken for something you typed
+and bounced back into Karakeep's note. Off by default, because it writes into a
+field you own.
 
 ---
 
@@ -247,7 +286,9 @@ every run.
 |---|---|
 | `--dry-run` | Write nothing, just report |
 | `--max-new N` | Abort if more than N bookmarks would be created (default: 50) |
-| `--no-archives` | Bookmarks, metadata and tags only, no archives |
+| `--no-archives` | Bookmarks, metadata and tags only, no attached files |
+| `--no-ai-tags` | Keep Karakeep's AI tags out of linkding (and never remove them) |
+| `--summaries` | Append Karakeep's AI summary to the linkding note |
 | `--max-asset-mb` | Skip larger archives |
 | `--fail-fast` | Abort on the first failure |
 
@@ -311,6 +352,30 @@ ldkk/
 
 Format per [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning
 per [SemVer](https://semver.org/).
+
+### [1.2.0] – 2026-08-02
+
+#### Added
+
+* Every file linkding holds against a bookmark is synced, not just HTML
+  archives: PDFs, images and videos attached by hand go across as `userUploaded`
+  attachments, and attaching one to an already-synced bookmark adds it to the
+  existing Karakeep bookmark. Types Karakeep will not take are reported as
+  skipped instead of failing the run.
+* Karakeep's AI-generated tags now travel to linkding like any other tag.
+  `--no-ai-tags` restores the previous behaviour, which also stops the mirror
+  from ever removing one.
+* `--summaries` appends Karakeep's AI summary to the linkding note behind a
+  marker. The block is refreshed as the summary changes, removed again when the
+  flag is dropped, and stripped before the note merge so it can never bounce
+  back into Karakeep's note. Off by default.
+
+#### Fixed
+
+* A bookmark whose URL turns out to be a PDF or an image is converted by
+  Karakeep's crawler to type `asset`, moving the address from `url` to
+  `sourceUrl`. The mirror only looked at `url`, so those bookmarks were reported
+  as deleted in Karakeep and would have been re-created on the next run.
 
 ### [1.1.0] – 2026-08-01
 

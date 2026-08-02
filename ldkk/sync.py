@@ -26,9 +26,20 @@ from .util import (
     sha256_file,
 )
 
-# Content types worth carrying over. Karakeep accepts text/html and
-# application/pdf as uploads; anything else linkding might store is skipped.
-SUPPORTED_CONTENT_TYPES = {"text/html", "application/pdf"}
+# Everything Karakeep accepts as an upload. linkding lets you attach any file
+# to a bookmark, so anything outside this set is reported as skipped rather
+# than failing the run with a 400.
+SUPPORTED_CONTENT_TYPES = {
+    "text/html",
+    "application/pdf",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "video/mp4",
+    "video/webm",
+    "video/x-matroska",
+}
 
 ARCHIVE_MODES = ("all", "latest", "none")
 
@@ -355,9 +366,10 @@ class Syncer:
     def _candidate_assets(self, ld_id: int) -> list[dict]:
         """linkding assets worth syncing, oldest first.
 
-        Both linkding asset types are SingleFile HTML: `upload` is what the
-        browser extension sends, `snapshot` is what linkding captures itself
-        with the SingleFile CLI.
+        Covers both of linkding's asset types - `upload` is what the SingleFile
+        extension sends and what you attach by hand, `snapshot` is what linkding
+        captures itself with the SingleFile CLI - and every file type Karakeep
+        will accept, not just the HTML archives.
         """
         usable = []
         for asset in self.ld.assets(ld_id):
@@ -369,12 +381,20 @@ class Syncer:
                 # would duplicate it.
                 log.debug("  ignoring ld asset %s (came from Karakeep)", asset.get("id"))
                 continue
-            if _content_type(asset) not in SUPPORTED_CONTENT_TYPES:
-                log.debug(
-                    "  ignoring ld asset %s (type=%s)",
-                    asset.get("id"),
-                    asset.get("content_type"),
-                )
+            content_type = _content_type(asset)
+            if content_type not in SUPPORTED_CONTENT_TYPES:
+                ld_asset_id = int(asset["id"])
+                if ld_asset_id not in self._unusable:
+                    reason = f"Karakeep does not accept {content_type or 'unknown type'}"
+                    log.warning(
+                        "  skipping ld asset %s (%s): %s",
+                        ld_asset_id,
+                        asset.get("display_name"),
+                        reason,
+                    )
+                    self.state.record_skip(ld_asset_id, ld_id, reason)
+                    self.stats.assets_skipped += 1
+                    self._unusable.add(ld_asset_id)
                 continue
             usable.append(asset)
         usable.sort(key=lambda a: (a.get("date_created") or "", a["id"]))

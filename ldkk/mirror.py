@@ -86,6 +86,13 @@ class MirrorOptions:
     dry_run: bool = False
     max_asset_mb: float = 50.0
     mirror_archives: bool = True
+    # Karakeep's AI tags travel to linkding by default. Turning this off keeps
+    # linkding free of them - and also stops the mirror from ever removing one.
+    include_ai_tags: bool = True
+    # Karakeep's AI summary has no counterpart in linkding, so it is appended to
+    # the note behind a marker rather than merged into it. Off by default: it
+    # writes text into a field the user owns.
+    sync_summaries: bool = False
     # Creating bookmarks in bulk cannot be undone in one step, so a run that
     # would create an unexpected number of them stops and asks first.
     max_new: int = 50
@@ -206,10 +213,16 @@ class Mirror:
         out: dict[str, dict] = {}
         for archived in (False, True):
             for bookmark in self.kk.bookmarks(archived=archived):
-                if not mapping.kk_is_link(bookmark):
+                # Anything with an address is fair game, not just type `link`:
+                # Karakeep converts a bookmark to type `asset` when the URL
+                # turns out to be a PDF or an image, and dropping those here
+                # would make an existing bookmark look deleted and get
+                # re-created on the next run.
+                if not mapping.kk_url(bookmark):
                     self.stats.skipped.append(
-                        f"karakeep {bookmark['id']}: not a link bookmark, "
-                        "linkding has no equivalent"
+                        f"karakeep {bookmark['id']}: no URL "
+                        f"(type {(bookmark.get('content') or {}).get('type')}), "
+                        "nothing to match a linkding bookmark on"
                     )
                     continue
                 out[bookmark["id"]] = bookmark
@@ -375,12 +388,23 @@ class Mirror:
             if not mapping.kk_description(kk_bm) and mapping.ld_description(ld_bm):
                 kk_patch["description"] = mapping.ld_description(ld_bm)
 
+        # The summary rides along at the end of linkding's note, so the note it
+        # should end up with depends on both the merge result and the summary.
+        ld_patch.pop("note", None)
+        desired_notes = mapping.compose_notes(
+            agreed["note"],
+            mapping.kk_summary(kk_bm) if self.opt.sync_summaries else "",
+        )
+        notes_differ = desired_notes != mapping.ld_notes_raw(ld_bm)
+
         ld_tags = mapping.ld_tags(ld_bm)
-        kk_tags = mapping.kk_human_tags(kk_bm)
+        kk_tags = mapping.kk_tags(kk_bm, include_ai=self.opt.include_ai_tags)
         target_tags = merge_tags(None if base is None else base["tags"], ld_tags, kk_tags)
         agreed["tags"] = target_tags
 
         if self.opt.dry_run:
+            if notes_differ:
+                ld_patch["notes"] = desired_notes
             self._log_plan(ld_id, kk_id, ld_patch, kk_patch, ld_tags, kk_tags, target_tags)
             if kk_patch or not mapping.same_tags(target_tags, kk_tags):
                 self.stats.updated_in_karakeep += 1
@@ -392,6 +416,8 @@ class Mirror:
             self.kk.update_bookmark(kk_id, kk_patch)
             self.stats.updated_in_karakeep += 1
             log.info("[ld#%s] -> Karakeep: %s", ld_id, ", ".join(sorted(kk_patch)))
+        if notes_differ:
+            ld_patch["notes"] = desired_notes
         if ld_patch:
             self._write_linkding(ld_id, ld_patch)
             self.stats.updated_in_linkding += 1
@@ -438,8 +464,8 @@ class Mirror:
         body: dict[str, Any] = {}
         if "title" in patch:
             body["title"] = patch["title"][: mapping.MAX_TITLE]
-        if "note" in patch:
-            body["notes"] = patch["note"]
+        if "notes" in patch:
+            body["notes"] = patch["notes"]
         if body:
             self.ld.update_bookmark(ld_id, body)
         if "archived" in patch:
@@ -510,7 +536,7 @@ class Mirror:
         # linkding bookmark is better off with that than with nothing.
         title = mapping.kk_best_title(kk_bm)
         note = mapping.kk_note(kk_bm)
-        tags = mapping.kk_human_tags(kk_bm)
+        tags = mapping.kk_tags(kk_bm, include_ai=self.opt.include_ai_tags)
         archived = mapping.kk_archived(kk_bm)
 
         if self.opt.dry_run:
@@ -530,8 +556,11 @@ class Mirror:
             }
             if title:
                 body["title"] = title[: mapping.MAX_TITLE]
-            if note:
-                body["notes"] = note
+            notes = mapping.compose_notes(
+                note, mapping.kk_summary(kk_bm) if self.opt.sync_summaries else ""
+            )
+            if notes:
+                body["notes"] = notes
             description = ((kk_bm.get("content") or {}).get("description") or "").strip()
             if description:
                 body["description"] = description
